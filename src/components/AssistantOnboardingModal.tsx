@@ -17,6 +17,9 @@ export default function AssistantOnboardingModal({
   onClose,
 }: AssistantOnboardingModalProps) {
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [changePassword, setChangePassword] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -58,13 +61,21 @@ export default function AssistantOnboardingModal({
 
   const handleConfirm = () => {
     setError(null);
+    if (changePassword && newPassword.trim().length < 6) {
+      setError("Le nouveau mot de passe doit contenir au moins 6 caractères.");
+      return;
+    }
+    if (changePassword && newPassword.trim() !== confirmPassword.trim()) {
+      setError("Les deux mots de passe ne correspondent pas.");
+      return;
+    }
     startTransition(async () => {
-      const res = await completeAssistantOnboarding({ avatarUrl });
+      const res = await completeAssistantOnboarding({
+        avatarUrl,
+        newPassword: changePassword ? newPassword.trim() : null,
+      });
       if (res.success) {
         onClose();
-        setTimeout(() => {
-          window.dispatchEvent(new CustomEvent("moncabinet_start_tour"));
-        }, 350);
       } else {
         setError(res.error || "Erreur lors de la validation");
       }
@@ -112,6 +123,92 @@ export default function AssistantOnboardingModal({
             <span>{avatarUrl ? "Changer la photo" : "Ajouter ma photo"}</span>
             <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
           </label>
+        </div>
+
+        <div className="space-y-2.5">
+          <p className="text-xs font-semibold text-slate-800">
+            Mot de passe de votre espace
+          </p>
+          <div className="grid grid-cols-1 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setChangePassword(false);
+                setError(null);
+              }}
+              className={`w-full p-3 rounded-xl border text-left transition flex items-start gap-3 cursor-pointer ${
+                !changePassword
+                  ? "border-sky-600 bg-sky-50/50 ring-1 ring-sky-600"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <div
+                className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                  !changePassword ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white"
+                }`}
+              >
+                {!changePassword && <span className="material-symbols-outlined text-[11px]">check</span>}
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-900">Conserver mon mot de passe actuel</p>
+                <p className="text-[11px] text-slate-500">
+                  Continuer avec le mot de passe transmis par l&apos;administrateur.
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setChangePassword(true);
+                setError(null);
+              }}
+              className={`w-full p-3 rounded-xl border text-left transition flex items-start gap-3 cursor-pointer ${
+                changePassword
+                  ? "border-sky-600 bg-sky-50/50 ring-1 ring-sky-600"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <div
+                className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                  changePassword ? "border-sky-600 bg-sky-600 text-white" : "border-slate-300 bg-white"
+                }`}
+              >
+                {changePassword && <span className="material-symbols-outlined text-[11px]">check</span>}
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-900">Modifier mon mot de passe</p>
+                <p className="text-[11px] text-slate-500">
+                  Définir dès maintenant mon mot de passe personnel.
+                </p>
+              </div>
+            </button>
+          </div>
+
+          {changePassword && (
+            <div className="space-y-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <input
+                type="password"
+                autoComplete="new-password"
+                readOnly
+                onFocus={(event) => event.currentTarget.removeAttribute("readonly")}
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                placeholder="Nouveau mot de passe (6 caractères minimum)"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono"
+              />
+              <input
+                type="password"
+                autoComplete="new-password"
+                readOnly
+                onFocus={(event) => event.currentTarget.removeAttribute("readonly")}
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                placeholder="Confirmer le mot de passe"
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono"
+              />
+            </div>
+          )}
         </div>
 
         <button

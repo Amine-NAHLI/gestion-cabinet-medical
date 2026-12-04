@@ -559,7 +559,7 @@ function RegisterFlow() {
                     Votre demande a bien été envoyée
                   </h1>
                   <p className="text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-                    Notre équipe vérifie vos coordonnées professionnelles. Vous recevrez l'activation et les accès complets à votre cabinet médical par email sous <strong>24 heures ouvrées</strong>.
+                    Votre demande attend la validation de l'administrateur. Après son approbation, il vous communiquera les accès au cabinet médical.
                   </p>
                 </div>
 
@@ -613,7 +613,7 @@ function RegisterFlow() {
                 <div className="p-4 rounded-xl bg-sky-50/70 border border-sky-100 text-xs text-sky-900 flex items-center gap-3 text-left">
                   <span className="material-symbols-outlined text-xl text-sky-600 shrink-0">verified</span>
                   <p className="leading-relaxed">
-                    <strong>7 jours d'essai gratuit offerts :</strong> Dès validation sous 24h ouvrées, vous recevez vos accès sécurisés et profitez d'une semaine complète de test avant tout règlement avec notre équipe support.
+                    <strong>7 jours d'essai gratuit offerts :</strong> La période d'essai commence lorsque l'administrateur active votre cabinet et vous transmet vos accès.
                   </p>
                 </div>
 

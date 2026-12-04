@@ -9,17 +9,9 @@ interface AdminCreateClinicModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => Promise<void>;
+  onCreatedAccess: (access: { doctorEmail: string; assistantEmail: string; initialPassword: string }) => void;
   showFeedback: (type: "success" | "error", message: string) => void;
   initialData?: Partial<AdminCreateClinicInput> | null;
-}
-
-function generateRandomPassword(length = 10): string {
-  const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789!@#$%";
-  let pwd = "";
-  for (let i = 0; i < length; i++) {
-    pwd += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return pwd;
 }
 
 function slugify(text: string): string {
@@ -36,6 +28,7 @@ export default function AdminCreateClinicModal({
   isOpen,
   onClose,
   onSuccess,
+  onCreatedAccess,
   showFeedback,
   initialData,
 }: AdminCreateClinicModalProps) {
@@ -47,16 +40,16 @@ export default function AdminCreateClinicModal({
     clinicAddress: initialData?.clinicAddress || "",
     doctorName: initialData?.doctorName || "",
     doctorEmail: initialData?.doctorEmail || "",
-    doctorPassword: "", // Laisser vide pour saisie admin
+    initialPassword: "",
     doctorPhone: initialData?.doctorPhone || "",
     specialty: initialData?.specialty || "Médecine Générale",
     assistantName: initialData?.assistantName || "",
     assistantEmail: initialData?.assistantEmail || "",
-    assistantPassword: "", // Laisser vide pour saisie admin
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showInitialPassword, setShowInitialPassword] = useState(false);
 
   // Synchronisation dynamique dès que la modale s'ouvre ou que initialData change
   useEffect(() => {
@@ -69,14 +62,14 @@ export default function AdminCreateClinicModal({
         clinicAddress: initialData?.clinicAddress || "",
         doctorName: initialData?.doctorName || "",
         doctorEmail: initialData?.doctorEmail || "",
-        doctorPassword: "", // Vide pour saisie par l'admin
+        initialPassword: "",
         doctorPhone: initialData?.doctorPhone || "",
         specialty: initialData?.specialty || "Médecine Générale",
         assistantName: initialData?.assistantName || "",
         assistantEmail: initialData?.assistantEmail || "",
-        assistantPassword: "", // Vide pour saisie par l'admin
       });
       setError(null);
+      setShowInitialPassword(false);
     }
   }, [isOpen, initialData]);
 
@@ -93,14 +86,6 @@ export default function AdminCreateClinicModal({
     });
   };
 
-  const handleGenerateDoctorPassword = () => {
-    setFormData((prev) => ({ ...prev, doctorPassword: generateRandomPassword() }));
-  };
-
-  const handleGenerateAssistantPassword = () => {
-    setFormData((prev) => ({ ...prev, assistantPassword: generateRandomPassword() }));
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -109,22 +94,18 @@ export default function AdminCreateClinicModal({
       setError("Le nom du cabinet est obligatoire.");
       return;
     }
-    if (!formData.doctorName.trim() || !formData.doctorEmail.trim() || !formData.doctorPassword.trim()) {
-      setError("Le nom, email et mot de passe du médecin sont obligatoires.");
+    if (!formData.doctorName.trim() || !formData.doctorEmail.trim()) {
+      setError("Le nom et l'email du médecin sont obligatoires.");
       return;
     }
-    if (formData.doctorPassword.trim().length < 6) {
-      setError("Le mot de passe du médecin doit comporter au moins 6 caractères.");
+    if (formData.initialPassword.trim().length < 6) {
+      setError("Saisissez un mot de passe initial commun d'au moins 6 caractères.");
       return;
     }
 
     // Assistante obligatoire
-    if (!formData.assistantName?.trim() || !formData.assistantEmail?.trim() || !formData.assistantPassword?.trim()) {
-      setError("Le nom, l'email et le mot de passe de l'assistante sont obligatoires.");
-      return;
-    }
-    if (formData.assistantPassword.trim().length < 6) {
-      setError("Le mot de passe de l'assistante doit comporter au moins 6 caractères.");
+    if (!formData.assistantName?.trim() || !formData.assistantEmail?.trim()) {
+      setError("Le nom et l'email de l'assistante sont obligatoires.");
       return;
     }
     if (formData.assistantEmail.trim().toLowerCase() === formData.doctorEmail.trim().toLowerCase()) {
@@ -142,22 +123,25 @@ export default function AdminCreateClinicModal({
         clinicAddress: formData.clinicAddress?.trim() || null,
         doctorName: formData.doctorName.trim(),
         doctorEmail: formData.doctorEmail.trim().toLowerCase(),
-        doctorPassword: formData.doctorPassword.trim(),
+        initialPassword: formData.initialPassword.trim(),
         doctorPhone: formData.doctorPhone?.trim() || null,
         specialty: formData.specialty.trim(),
         assistantName: formData.assistantName.trim(),
         assistantEmail: formData.assistantEmail.trim().toLowerCase(),
-        assistantPassword: formData.assistantPassword.trim(),
       };
 
       const res = await adminCreateClinicAndUsers(payload);
       if (res.error) {
         setError(res.error);
         setIsSubmitting(false);
-      } else {
+      } else if ("initialAccess" in res && res.initialAccess) {
+        onClose();
+        onCreatedAccess(res.initialAccess);
         showFeedback("success", res.message || "Cabinet créé avec succès !");
         await onSuccess();
-        onClose();
+      } else {
+        setError("Le cabinet a été créé, mais les accès initiaux ne sont pas disponibles. Réinitialisez les mots de passe depuis l'admin.");
+        setIsSubmitting(false);
       }
     } catch (err: any) {
       setError(err?.message || "Erreur lors de la création du cabinet.");
@@ -337,31 +321,6 @@ export default function AdminCreateClinicModal({
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      Mot de passe Médecin *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleGenerateDoctorPassword}
-                      className="text-[11px] text-sky-600 hover:text-sky-800 font-medium flex items-center gap-1 cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-xs">autorenew</span>
-                      Générer un mot de passe
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    value={formData.doctorPassword}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, doctorPassword: e.target.value }))}
-                    className="w-full text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-hidden focus:border-sky-500 font-mono"
-                  />
-                  <p className="text-[11px] text-slate-400 mt-1">
-                    Le praticien configurera sa photo de profil et son modèle d'ordonnance lors de son premier accès.
-                  </p>
-                </div>
               </div>
             </div>
 
@@ -403,28 +362,32 @@ export default function AdminCreateClinicModal({
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium text-slate-700">
-                      Mot de passe assistante *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleGenerateAssistantPassword}
-                      className="text-[11px] text-sky-600 hover:text-sky-800 font-medium flex items-center gap-1 cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-xs">autorenew</span>
-                      Générer un mot de passe
-                    </button>
-                  </div>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-2">
+                <label htmlFor="create-clinic-password" className="block text-xs font-semibold text-emerald-950">
+                  Mot de passe initial commun au médecin et à l'assistante *
+                </label>
+                <div className="flex gap-2">
                   <input
-                    type="text"
+                    id="create-clinic-password"
+                    name="admin_create_initial_pwd"
+                    type={showInitialPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    readOnly
+                    onFocus={(event) => event.currentTarget.removeAttribute("readonly")}
                     required
-                    value={formData.assistantPassword || ""}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, assistantPassword: e.target.value }))}
-                    className="w-full text-xs px-3 py-2 rounded-lg border border-slate-200 focus:outline-hidden focus:border-sky-500 bg-white font-mono"
+                    minLength={6}
+                    value={formData.initialPassword}
+                    onChange={(event) => setFormData((prev) => ({ ...prev, initialPassword: event.target.value }))}
+                    placeholder="Au moins 6 caractères"
+                    className="min-w-0 flex-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-mono"
                   />
+                  <button type="button" onClick={() => setShowInitialPassword((shown) => !shown)}
+                    className="rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-emerald-900">
+                    {showInitialPassword ? "Masquer" : "Voir"}
+                  </button>
                 </div>
+                <p className="text-[11px] text-emerald-900">Tu définis ce mot de passe avant la création. Les deux comptes recevront le même.</p>
               </div>
             </div>
 
@@ -440,7 +403,7 @@ export default function AdminCreateClinicModal({
               </button>
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || formData.initialPassword.trim().length < 6}
                 className="px-5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-sm transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {isSubmitting ? (

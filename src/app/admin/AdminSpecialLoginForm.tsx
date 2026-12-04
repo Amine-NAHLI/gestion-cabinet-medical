@@ -5,11 +5,11 @@ import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 
-export default function AdminSpecialLoginForm() {
+export default function AdminSpecialLoginForm({ initialError = "" }: { initialError?: string }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError);
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
@@ -27,6 +27,14 @@ export default function AdminSpecialLoginForm() {
 
       if (res?.error) {
         setError("Identifiants Super Administrateur invalides.");
+        setIsLoading(false);
+        return;
+      }
+
+      const sessionRes = await fetch("/api/auth/session");
+      const sessionData = await sessionRes.json().catch(() => null);
+      if (sessionData?.user?.role !== "superadmin") {
+        setError("Accès refusé : ce compte n'a pas les droits Super Admin.");
         setIsLoading(false);
         return;
       }

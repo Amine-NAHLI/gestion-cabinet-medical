@@ -19,7 +19,7 @@ import {
 } from "@/db/schema";
 import { eq, desc, and, ne, or, inArray, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
-import { activateClinicFromRequest } from "./onboarding";
+import { activateClinicFromRequest } from "@/lib/activateClinic";
 import { slugifyClinic } from "@/lib/slug";
 import { revalidatePath } from "next/cache";
 import { getNeonClusterMetrics } from "@/lib/neonTelemetry";
@@ -131,7 +131,8 @@ export async function getAdminDashboardData() {
   // Construire la vue structurée : Chaque Médecin + son Cabinet + ses Assistantes + ses stats
   const doctorsWithAssistants = allClinicsRaw.map((clinic) => {
     const clinicUsers = allUsersRaw.filter((u) => u.clinicId === clinic.id && u.role !== "superadmin");
-    const doctor = clinicUsers.find((u) => u.role === "doctor") || null;
+    const doctor = clinicUsers.find((u) => u.role === "doctor" && !u.isSubstitute) || null;
+    const substitute = clinicUsers.find((u) => u.role === "doctor" && u.isSubstitute) || null;
     const assistants = clinicUsers.filter((u) => u.role === "assistant");
     const settings = settingsByClinic.get(clinic.id);
 
@@ -182,6 +183,14 @@ export async function getAdminDashboardData() {
         phone: a.phone || "",
         createdAt: a.createdAt.toISOString(),
       })),
+      substitute: substitute
+        ? {
+            id: substitute.id,
+            name: substitute.name,
+            email: substitute.email,
+            status: substitute.status,
+          }
+        : null,
       metrics: {
         patientsCount: clinicPatients.length,
         visitsCount: clinicVisits.length,
@@ -263,17 +272,25 @@ export async function getAdminDashboardData() {
     });
   }
 
-  const pendingRequests = pendingRequestsRaw.map((r) => ({
-    ...r,
+  const formatRequest = (r: typeof onboardingRequests.$inferSelect) => ({
+    id: r.id,
+    clinicName: r.clinicName,
+    clinicCity: r.clinicCity,
+    doctorName: r.doctorName,
+    doctorEmail: r.doctorEmail,
+    doctorPhone: r.doctorPhone,
+    specialty: r.specialty,
+    assistantName: r.assistantName,
+    assistantEmail: r.assistantEmail,
+    selectedPlan: r.selectedPlan,
+    selectedCycle: r.selectedCycle,
+    selectedPrice: r.selectedPrice,
+    status: r.status,
     createdAt: r.createdAt.toISOString(),
-    expiresAt: r.expiresAt.toISOString(),
-  }));
+  });
 
-  const allRequests = allRequestsRaw.map((r) => ({
-    ...r,
-    createdAt: r.createdAt.toISOString(),
-    expiresAt: r.expiresAt.toISOString(),
-  }));
+  const pendingRequests = pendingRequestsRaw.map(formatRequest);
+  const allRequests = allRequestsRaw.map(formatRequest);
 
   // 9. Métriques réelles de stockage, calcul et performance Neon PostgreSQL
   const pingStart = Date.now();
@@ -541,8 +558,13 @@ export async function getAdminDashboardData() {
 }
 
 // 1-Click Approval direct par le Super Admin (avec option sous-domaine personnalisé)
-export async function adminApproveRequest(requestId: number, customSlug?: string) {
+export async function adminApproveRequest(requestId: number, initialPasswordInput: string, customSlug?: string) {
   await verifySuperAdmin();
+
+  const initialPassword = initialPasswordInput?.trim() || "";
+  if (initialPassword.length < 6) {
+    return { error: "Saisissez un mot de passe initial d'au moins 6 caractères avant de valider le cabinet." };
+  }
 
   const [request] = await db
     .select()
@@ -554,14 +576,29 @@ export async function adminApproveRequest(requestId: number, customSlug?: string
     return { error: "Demande introuvable." };
   }
 
-  if (request.status === "verified" || request.status === "approved") {
-    return { error: "Cette demande est déjà validée." };
+  if (request.status !== "pending") {
+    return { error: "Seule une demande en attente peut être validée." };
   }
 
-  const result = await activateClinicFromRequest(request, customSlug);
+  const initialPasswordHash = await bcrypt.hash(initialPassword, 10);
+  const result = await activateClinicFromRequest(
+    {
+      ...request,
+      doctorPassword: initialPasswordHash,
+      assistantPassword: request.assistantEmail ? initialPasswordHash : null,
+    },
+    customSlug
+  );
 
   revalidatePath("/admin");
-  return result;
+  return {
+    ...result,
+    initialAccess: {
+      doctorEmail: request.doctorEmail,
+      assistantEmail: request.assistantEmail,
+      initialPassword,
+    },
+  };
 }
 
 export interface AdminCreateClinicInput {
@@ -572,12 +609,11 @@ export interface AdminCreateClinicInput {
   clinicAddress?: string | null;
   doctorName: string;
   doctorEmail: string;
-  doctorPassword: string;
+  initialPassword: string;
   doctorPhone?: string | null;
   specialty: string;
   assistantName?: string | null;
   assistantEmail?: string | null;
-  assistantPassword?: string | null;
 }
 
 // Créer un cabinet médical complet directement depuis le Super Admin
@@ -588,7 +624,7 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
   const cleanCity = input.clinicCity?.trim();
   const cleanDoctorName = input.doctorName?.trim();
   const cleanDoctorEmail = input.doctorEmail?.trim().toLowerCase();
-  const cleanDoctorPassword = input.doctorPassword?.trim();
+  const initialPassword = input.initialPassword?.trim() || "";
   const cleanSpecialty = input.specialty?.trim() || "Médecine Générale";
   const cleanDoctorPhone = input.doctorPhone?.trim() || null;
   const cleanAddress = input.clinicAddress?.trim() || null;
@@ -597,12 +633,11 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
     return { error: "Le nom du cabinet et la ville sont obligatoires." };
   }
 
-  if (!cleanDoctorName || !cleanDoctorEmail || !cleanDoctorPassword) {
-    return { error: "Le nom, l'email et le mot de passe du médecin sont obligatoires." };
+  if (!cleanDoctorName || !cleanDoctorEmail) {
+    return { error: "Le nom et l'email du médecin sont obligatoires." };
   }
-
-  if (cleanDoctorPassword.length < 6) {
-    return { error: "Le mot de passe du médecin doit contenir au moins 6 caractères." };
+  if (initialPassword.length < 6) {
+    return { error: "Saisissez un mot de passe initial commun d'au moins 6 caractères." };
   }
 
   // Vérifier si l'email du médecin existe déjà
@@ -619,13 +654,9 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
   // Vérifier l'assistante (obligatoire)
   const cleanAssistantName = input.assistantName?.trim() || "";
   const cleanAssistantEmail = input.assistantEmail?.trim().toLowerCase() || "";
-  const cleanAssistantPassword = input.assistantPassword?.trim() || "";
 
-  if (!cleanAssistantName || !cleanAssistantEmail || !cleanAssistantPassword) {
-    return { error: "Le nom, l'email et le mot de passe de l'assistante sont obligatoires." };
-  }
-  if (cleanAssistantPassword.length < 6) {
-    return { error: "Le mot de passe de l'assistante doit contenir au moins 6 caractères." };
+  if (!cleanAssistantName || !cleanAssistantEmail) {
+    return { error: "Le nom et l'email de l'assistante sont obligatoires." };
   }
   if (cleanAssistantEmail === cleanDoctorEmail) {
     return { error: "L'email de l'assistante doit être différent de celui du médecin." };
@@ -659,9 +690,8 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
     candidateSlug = `${baseSlug}-${counter}`;
   }
 
-  // Hachage sécurisé des mots de passe
-  const doctorHash = await bcrypt.hash(cleanDoctorPassword, 10);
-  const assistantHash = cleanAssistantPassword ? await bcrypt.hash(cleanAssistantPassword, 10) : null;
+  // Le mot de passe saisi par l'admin est commun aux deux comptes initiaux.
+  const initialPasswordHash = await bcrypt.hash(initialPassword, 10);
 
   // 1. Créer le cabinet
   const [newClinic] = await db
@@ -682,7 +712,7 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
     clinicId: newClinic.id,
     name: cleanDoctorName,
     email: cleanDoctorEmail,
-    password: doctorHash,
+    password: initialPasswordHash,
     role: "doctor",
     phone: cleanDoctorPhone,
     status: "active",
@@ -694,7 +724,7 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
     clinicId: newClinic.id,
     name: cleanAssistantName,
     email: cleanAssistantEmail,
-    password: assistantHash!,
+    password: initialPasswordHash,
     role: "assistant",
     status: "active",
     isOnboarded: false,
@@ -730,6 +760,11 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
     clinicId: newClinic.id,
     slug: candidateSlug,
     message: `Le cabinet ${cleanClinicName} a été créé avec succès ! Sous-domaine : https://${candidateSlug}.toncabinet.me`,
+    initialAccess: {
+      doctorEmail: cleanDoctorEmail,
+      assistantEmail: cleanAssistantEmail,
+      initialPassword,
+    },
   };
 }
 
@@ -947,12 +982,12 @@ export async function adminDeleteUser(userId: number) {
     return { error: "Utilisateur introuvable." };
   }
 
-  // SI C'EST UN MÉDECIN : Supprimer son cabinet, ses patients, ses visites, son assistante et TOUTES ses données !
-  if (targetUser.role === "doctor" && targetUser.clinicId) {
+  // SI C'EST LE MÉDECIN TITULAIRE (et non un remplaçant) : Supprimer son cabinet, ses patients, ses visites, son assistante et TOUTES ses données !
+  if (targetUser.role === "doctor" && !targetUser.isSubstitute && targetUser.clinicId) {
     return await adminDeleteClinic(targetUser.clinicId);
   }
 
-  // Si c'est une assistante ou un compte sans cabinet : supprimer juste l'utilisateur
+  // Si c'est un remplaçant, une assistante ou un compte sans cabinet : supprimer juste l'utilisateur
   await db.delete(users).where(eq(users.id, userId));
   revalidatePath("/admin");
   return { success: true, message: `L'utilisateur "${targetUser.name}" a été supprimé définitivement.` };
@@ -1054,13 +1089,16 @@ export async function adminGetTableRecords(
       WHERE table_schema = 'public' AND table_name = ${tableName}
       ORDER BY ordinal_position;
     `);
-    const columns = ((columnsResult as any)?.rows || (Array.isArray(columnsResult) ? columnsResult : [])).map(
-      (c: any) => ({
+    const hiddenLegacyColumns = tableName === "onboarding_requests"
+      ? new Set(["otp_code", "expires_at", "attempts", "doctor_password", "assistant_password"])
+      : new Set<string>();
+    const columns = ((columnsResult as any)?.rows || (Array.isArray(columnsResult) ? columnsResult : []))
+      .filter((c: any) => !hiddenLegacyColumns.has(String(c.column_name)))
+      .map((c: any) => ({
         name: String(c.column_name),
         type: String(c.data_type),
         nullable: c.is_nullable === "YES",
-      })
-    );
+      }));
 
     // 2. Compte total
     const countResult = await db.execute(
@@ -1078,6 +1116,7 @@ export async function adminGetTableRecords(
     const rows = rawRows.map((r: any) => {
       const formatted: Record<string, any> = {};
       for (const [k, v] of Object.entries(r)) {
+        if (hiddenLegacyColumns.has(k)) continue;
         if (v instanceof Date) {
           formatted[k] = v.toISOString();
         } else if (typeof v === "object" && v !== null) {

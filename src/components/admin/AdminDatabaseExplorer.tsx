@@ -122,7 +122,7 @@ export default function AdminDatabaseExplorer({
             <option value="clinic_messages">clinic_messages (Chat Interne cabinet)</option>
             <option value="community_posts">community_posts (Posts Communauté)</option>
             <option value="community_messages">community_messages (Chat Confraternel)</option>
-            <option value="onboarding_requests">onboarding_requests (Demandes OTP)</option>
+            <option value="onboarding_requests">onboarding_requests (Demandes d'inscription)</option>
           </select>
         </div>
 

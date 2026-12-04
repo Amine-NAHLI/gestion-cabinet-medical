@@ -6,6 +6,7 @@ import { eq, and, ne } from "drizzle-orm";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
+import { getClinicActor } from "@/lib/clinicActor";
 import { revalidatePath } from "next/cache";
 import bcrypt from "bcryptjs";
 
@@ -99,16 +100,12 @@ export async function checkSlugAvailability(rawSlug: string) {
 }
 
 export async function getDoctorOnboardingData() {
-  const session = await getServerSession(authOptions);
-  if (!session) return null;
-
-  const userSession = session.user as { id?: string; role?: string; clinicId?: number; email?: string };
-  if (userSession.role !== "doctor") return null;
-
-  const clinicId = await getTenantClinicId();
+  const actor = await getClinicActor();
+  if (!actor || actor.role !== "doctor" || actor.isSubstitute) return null;
+  const clinicId = actor.clinicId;
 
   const [clinic] = await db.select().from(clinics).where(eq(clinics.id, clinicId)).limit(1);
-  const [doctor] = await db.select().from(users).where(eq(users.id, parseInt(userSession.id || "0"))).limit(1);
+  const [doctor] = await db.select().from(users).where(eq(users.id, actor.id)).limit(1);
 
   if (!clinic || !doctor) return null;
 
@@ -143,18 +140,16 @@ export async function completeDoctorOnboarding(data: {
   bio?: string | null;
   newPassword?: string | null;
 }) {
-  const session = await getServerSession(authOptions);
-  if (!session) {
-    return { success: false, error: "Non autorisé" };
-  }
-
-  const userSession = session.user as { id?: string; role?: string; clinicId?: number };
-  if (userSession.role !== "doctor") {
+  const actor = await getClinicActor();
+  if (!actor || actor.role !== "doctor" || actor.isSubstitute) {
     return { success: false, error: "Réservé au médecin titulaire" };
   }
 
-  const clinicId = await getTenantClinicId();
-  const userId = parseInt(userSession.id || "0");
+  const clinicId = actor.clinicId;
+  const userId = actor.id;
+  if (data.newPassword && data.newPassword.trim().length < 6) {
+    return { success: false, error: "Le nouveau mot de passe doit contenir au moins 6 caractères." };
+  }
 
   // Vérifier et nettoyer le slug
   const slugCheck = await checkSlugAvailability(data.slug);
@@ -195,7 +190,7 @@ export async function completeDoctorOnboarding(data: {
   };
 
   // Si le médecin a choisi de changer son mot de passe initial
-  if (data.newPassword && data.newPassword.trim().length >= 6) {
+  if (data.newPassword) {
     userUpdate.password = await bcrypt.hash(data.newPassword.trim(), 10);
   }
 
@@ -212,20 +207,21 @@ export async function completeAssistantOnboarding(data: {
   avatarUrl?: string | null;
   newPassword?: string | null;
 }) {
-  const session = await getServerSession(authOptions);
-  if (!session) {
-    return { success: false, error: "Non autorisé" };
+  const actor = await getClinicActor();
+  if (!actor || actor.role !== "assistant" || actor.isOnboarded) {
+    return { success: false, error: "Premier accès assistante non autorisé." };
   }
-
-  const userSession = session.user as { id?: string };
-  const userId = parseInt(userSession.id || "0");
+  const userId = actor.id;
+  if (data.newPassword && data.newPassword.trim().length < 6) {
+    return { success: false, error: "Le nouveau mot de passe doit contenir au moins 6 caractères." };
+  }
 
   const assistantUpdate: any = {
     avatarUrl: data.avatarUrl || null,
     isOnboarded: true,
   };
 
-  if (data.newPassword && data.newPassword.trim().length >= 6) {
+  if (data.newPassword) {
     assistantUpdate.password = await bcrypt.hash(data.newPassword.trim(), 10);
   }
 
@@ -236,38 +232,4 @@ export async function completeAssistantOnboarding(data: {
 
   revalidatePath("/dashboard", "layout");
   return { success: true };
-}
-
-export async function markTourAsSeen() {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false };
-
-  const userSession = session.user as { id?: string };
-  const userId = parseInt(userSession.id || "0");
-  if (!userId) return { success: false };
-
-  try {
-    const [user] = await db
-      .select({ notificationPreferences: users.notificationPreferences })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-
-    const prefs = (user?.notificationPreferences as any) || {};
-    await db
-      .update(users)
-      .set({
-        notificationPreferences: {
-          ...prefs,
-          hasSeenTour: true,
-        },
-      })
-      .where(eq(users.id, userId));
-
-    revalidatePath("/dashboard", "layout");
-    return { success: true };
-  } catch (err) {
-    console.error("[MARK TOUR ERROR]", err);
-    return { success: false };
-  }
 }

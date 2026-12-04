@@ -22,6 +22,19 @@ export const authOptions: NextAuthOptions = {
         if (!user) return null;
         if (user.status === "suspended") return null;
 
+        // Vérification stricte de l'expiration pour un médecin remplaçant
+        // (Avant startDate, l'utilisateur peut se connecter mais son espace reste verrouillé dans le dashboard)
+        if (user.isSubstitute) {
+          const now = new Date();
+          if (user.substituteEndDate) {
+            const end = new Date(user.substituteEndDate);
+            end.setHours(23, 59, 59, 999);
+            if (now > end) {
+              throw new Error("Votre période de remplacement est arrivée à expiration.");
+            }
+          }
+        }
+
         const passwordsMatch = await bcrypt.compare(credentials.password, user.password);
 
         if (passwordsMatch) {
@@ -43,6 +56,10 @@ export const authOptions: NextAuthOptions = {
             role: user.role,
             clinicId: user.clinicId,
             clinicSlug,
+            isSubstitute: Boolean(user.isSubstitute),
+            substitutePermissions: user.substitutePermissions || null,
+            substituteStartDate: user.substituteStartDate ? user.substituteStartDate.toISOString() : null,
+            substituteEndDate: user.substituteEndDate ? user.substituteEndDate.toISOString() : null,
           };
         }
 
@@ -57,6 +74,10 @@ export const authOptions: NextAuthOptions = {
         token.role = (user as any).role;
         token.clinicId = (user as any).clinicId;
         token.clinicSlug = (user as any).clinicSlug;
+        token.isSubstitute = Boolean((user as any).isSubstitute);
+        token.substitutePermissions = (user as any).substitutePermissions || null;
+        token.substituteStartDate = (user as any).substituteStartDate || null;
+        token.substituteEndDate = (user as any).substituteEndDate || null;
       }
       return token;
     },
@@ -66,6 +87,10 @@ export const authOptions: NextAuthOptions = {
         session.user.role = token.role as string;
         session.user.clinicId = token.clinicId as number | null;
         session.user.clinicSlug = token.clinicSlug as string | null;
+        (session.user as any).isSubstitute = Boolean(token.isSubstitute);
+        (session.user as any).substitutePermissions = token.substitutePermissions || null;
+        (session.user as any).substituteStartDate = token.substituteStartDate || null;
+        (session.user as any).substituteEndDate = token.substituteEndDate || null;
       }
       return session;
     },
@@ -90,19 +115,19 @@ export const authOptions: NextAuthOptions = {
   cookies: {
     sessionToken: {
       name:
-        process.env.NODE_ENV === "production"
+        process.env.NEXTAUTH_URL?.startsWith("https://") || Boolean(process.env.VERCEL)
           ? "__Secure-next-auth.session-token"
           : "next-auth.session-token",
       options: {
         httpOnly: true,
         sameSite: "lax",
         path: "/",
-        secure: process.env.NODE_ENV === "production",
-        // Permet de partager la session entre toncabinet.me et *.toncabinet.me
-        domain:
-          process.env.NODE_ENV === "production" && !process.env.VERCEL_URL?.includes("localhost")
-            ? ".toncabinet.me"
-            : undefined,
+        secure:
+          process.env.NEXTAUTH_URL?.startsWith("https://") || Boolean(process.env.VERCEL),
+        // Partage la session entre toncabinet.me et *.toncabinet.me uniquement si déployé sur toncabinet.me
+        domain: process.env.NEXTAUTH_URL?.includes("toncabinet.me")
+          ? ".toncabinet.me"
+          : undefined,
       },
     },
   },

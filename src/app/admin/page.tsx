@@ -12,7 +12,15 @@ export default async function AdminPage() {
 
   // Si l'utilisateur n'est pas connecté en tant que Super Admin, afficher le formulaire spécial Admin
   if (!session || session.user?.role !== "superadmin") {
-    return <AdminSpecialLoginForm />;
+    return (
+      <AdminSpecialLoginForm
+        initialError={
+          session && session.user?.role !== "superadmin"
+            ? "Accès refusé : ce portail est réservé exclusivement aux comptes Super Admin."
+            : ""
+        }
+      />
+    );
   }
 
   const initialData = await getAdminDashboardData();

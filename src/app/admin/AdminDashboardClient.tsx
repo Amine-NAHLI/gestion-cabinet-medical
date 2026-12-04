@@ -44,7 +44,6 @@ export default function AdminDashboardClient({
   const [requestStatusFilter, setRequestStatusFilter] = useState<"all" | "approved" | "rejected" | "expired">("all");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
-  const [nowTick, setNowTick] = useState(() => Date.now());
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date());
 
   // Modale édition cabinet
@@ -63,6 +62,20 @@ export default function AdminDashboardClient({
   } | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const [approvedAccess, setApprovedAccess] = useState<{
+    doctorEmail: string;
+    assistantEmail: string | null;
+    initialPassword: string;
+  } | null>(null);
+  const [approvalTarget, setApprovalTarget] = useState<{
+    id: number;
+    clinicName: string;
+    doctorEmail: string;
+    assistantEmail: string | null;
+  } | null>(null);
+  const [approvalPassword, setApprovalPassword] = useState("");
+  const [showApprovalPassword, setShowApprovalPassword] = useState(false);
+  const [approvalError, setApprovalError] = useState("");
 
   // Modale confirmation de suppression définitive d'un cabinet / médecin
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -89,13 +102,6 @@ export default function AdminDashboardClient({
 
     return () => clearInterval(interval);
   }, []);
-
-  // Ticker 1s pour le compte à rebours OTP en direct
-  useEffect(() => {
-    if (data.pendingRequests.length === 0) return;
-    const timer = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [data.pendingRequests.length]);
 
   const showFeedback = (type: "success" | "error", message: string) => {
     setFeedback({ type, message });
@@ -204,16 +210,32 @@ export default function AdminDashboardClient({
   };
 
   // Approuver une demande en 1 clic
-  const handleApprove = async (requestId: number) => {
-    setActionLoading(`approve-${requestId}`);
-    const res: any = await adminApproveRequest(requestId);
-    if (res?.error) {
-      showFeedback("error", res.error);
-    } else {
-      showFeedback("success", "Cabinet, médecin et assistante activés avec succès !");
-      await refreshData(true);
+  const handleApprove = async (requestId: number, initialPassword: string) => {
+    const cleanPassword = (initialPassword || "").trim();
+    if (cleanPassword.length < 6) {
+      setApprovalError("Veuillez saisir un mot de passe initial d'au moins 6 caractères avant de valider.");
+      return;
     }
-    setActionLoading(null);
+    setActionLoading(`approve-${requestId}`);
+    try {
+      const res = await adminApproveRequest(requestId, cleanPassword);
+      if ("error" in res && res.error) {
+        setApprovalError(res.error);
+        showFeedback("error", res.error);
+      } else if ("initialAccess" in res && res.initialAccess) {
+        setApprovalTarget(null);
+        setApprovalPassword("");
+        setShowApprovalPassword(false);
+        setApprovedAccess(res.initialAccess);
+        showFeedback("success", "Cabinet, médecin et assistante activés avec succès !");
+        await refreshData(true);
+      }
+    } catch {
+      setApprovalError("Impossible d'activer ce cabinet. Réessayez après vérification.");
+      showFeedback("error", "Impossible d'activer ce cabinet. Réessayez après vérification.");
+    } finally {
+      setActionLoading(null);
+    }
   };
 
   // Rejeter une demande
@@ -284,14 +306,6 @@ export default function AdminDashboardClient({
     navigator.clipboard.writeText(text);
     setCopiedNotice(true);
     setTimeout(() => setCopiedNotice(false), 2500);
-  };
-
-  const getTimeRemainingText = (expiresAtStr: string) => {
-    const diffMs = new Date(expiresAtStr).getTime() - nowTick;
-    if (diffMs <= 0) return "Expiré";
-    const mins = Math.floor(diffMs / 60000);
-    const secs = Math.floor((diffMs % 60000) / 1000);
-    return `${mins}m ${secs.toString().padStart(2, "0")}s`;
   };
 
   const formatDate = (iso: string) =>
@@ -452,7 +466,7 @@ export default function AdminDashboardClient({
       case "doctors":
         return { title: "Cabinets Médicaux & Abonnements", subtitle: "Gestion des sous-domaines, renouvellements et demandes de changement de formule." };
       case "requests":
-        return { title: "Demandes d'inscription", subtitle: "Contrôle des demandes d'onboarding, validation 1-clic et codes de confirmation." };
+        return { title: "Demandes d'inscription", subtitle: "Examen et validation des demandes depuis l'espace administrateur." };
       case "users":
         return { title: "Gestion des Personnes", subtitle: "Administration des comptes praticiens, assistantes médicales et super administrateurs." };
       case "platform":
@@ -989,6 +1003,14 @@ export default function AdminDashboardClient({
                           <strong className="text-slate-800">
                             {item.assistants.length > 0 ? item.assistants.map((a) => a.name).join(", ") : "Aucune"}
                           </strong>
+                          {(item as any).substitute && (
+                            <>
+                              {" "}• Remplaçant :{" "}
+                              <strong className="text-indigo-700">
+                                {(item as any).substitute.name} ({(item as any).substitute.email})
+                              </strong>
+                            </>
+                          )}
                         </p>
                       </div>
 
@@ -1185,7 +1207,7 @@ export default function AdminDashboardClient({
              ============================================================ */}
           {activePage === "requests" && (
             <div className="space-y-6">
-              {/* DEMANDES EN ATTENTE (CARTE OTP) */}
+              {/* DEMANDES EN ATTENTE */}
               <div>
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 mb-4">
                   <div>
@@ -1193,7 +1215,7 @@ export default function AdminDashboardClient({
                       Demandes en attente d&apos;activation ({data.pendingRequests.length})
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Vérifiez les informations, confirmez le code ou validez directement en un clic.
+                      Vérifiez les informations, puis approuvez ou rejetez chaque demande.
                     </p>
                   </div>
                 </div>
@@ -1221,9 +1243,7 @@ export default function AdminDashboardClient({
                             <h3 className="text-sm font-bold text-slate-900 mt-0.5">{req.clinicName}</h3>
                           </div>
 
-                          <div className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 text-xs font-bold font-mono">
-                            {getTimeRemainingText(req.expiresAt)}
-                          </div>
+                          <span className="text-[11px] text-slate-500">Reçue le {formatDate(req.createdAt)}</span>
                         </div>
 
                         <div className="text-xs space-y-1.5 text-slate-600">
@@ -1236,20 +1256,24 @@ export default function AdminDashboardClient({
                           <p>Formule choisie : <strong className="capitalize">{req.selectedPlan || "Pro"}</strong> ({req.selectedCycle || "mensuel"} - {req.selectedPrice || 250} DH)</p>
                         </div>
 
-                        {/* Code OTP en évidence */}
-                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between">
-                          <span className="text-xs font-semibold text-slate-500">Code de validation :</span>
-                          <span className="text-lg font-black font-mono tracking-widest text-slate-900">{req.otpCode}</span>
-                        </div>
-
                         <div className="flex items-center gap-2 pt-1">
                           <button
                             type="button"
                             disabled={actionLoading === `approve-${req.id}`}
-                            onClick={() => handleApprove(req.id)}
+                            onClick={() => {
+                              setApprovalPassword("");
+                              setShowApprovalPassword(false);
+                              setApprovalError("");
+                              setApprovalTarget({
+                                id: req.id,
+                                clinicName: req.clinicName,
+                                doctorEmail: req.doctorEmail,
+                                assistantEmail: req.assistantEmail,
+                              });
+                            }}
                             className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition shadow-xs cursor-pointer"
                           >
-                            {actionLoading === `approve-${req.id}` ? "Activation..." : "Valider & Créer le Cabinet"}
+                            Définir le mot de passe et valider
                           </button>
 
                           <button
@@ -1272,7 +1296,7 @@ export default function AdminDashboardClient({
                 <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">Archive des demandes d&apos;inscription</h2>
-                    <p className="text-xs text-slate-500">Toutes les demandes passées validées, rejetées ou expirées.</p>
+                    <p className="text-xs text-slate-500">Historique des demandes validées et rejetées.</p>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1436,6 +1460,7 @@ export default function AdminDashboardClient({
           isOpen={createClinicModalOpen}
           initialData={createClinicPrefill}
           onClose={() => setCreateClinicModalOpen(false)}
+          onCreatedAccess={setApprovedAccess}
           onSuccess={async () => {
             setCreateClinicModalOpen(false);
             showFeedback("success", "Cabinet et praticiens créés avec succès !");
@@ -1443,6 +1468,122 @@ export default function AdminDashboardClient({
           }}
           showFeedback={showFeedback}
         />
+      )}
+
+      {approvalTarget && (
+        <div role="dialog" aria-modal="true" aria-labelledby="approval-password-title" className="fixed inset-0 z-[90] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (approvalPassword.trim().length >= 6) {
+                void handleApprove(approvalTarget.id, approvalPassword);
+              }
+            }}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+          >
+            <div>
+              <h3 id="approval-password-title" className="text-base font-bold text-slate-900">Valider {approvalTarget.clinicName}</h3>
+              <p className="text-xs text-slate-600 mt-1">
+                Choisis le mot de passe initial du médecin et de l'assistante. Ils pourront ensuite le modifier lors de leur premier accès.
+              </p>
+            </div>
+            <div className="text-xs text-slate-700 space-y-1">
+              <p>Médecin : {approvalTarget.doctorEmail}</p>
+              {approvalTarget.assistantEmail && <p>Assistante : {approvalTarget.assistantEmail}</p>}
+            </div>
+            <div>
+              <label htmlFor="approval-initial-password" className="block text-xs font-semibold text-slate-800 mb-1">Mot de passe initial commun *</label>
+              <div className="flex gap-2">
+                <input
+                  id="approval-initial-password"
+                  name="admin_approval_initial_pwd"
+                  type={showApprovalPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  readOnly
+                  onFocus={(event) => event.currentTarget.removeAttribute("readonly")}
+                  value={approvalPassword}
+                  onChange={(event) => { setApprovalPassword(event.target.value); setApprovalError(""); }}
+                  required
+                  minLength={6}
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-mono"
+                  placeholder="Au moins 6 caractères"
+                />
+                <button type="button" onClick={() => setShowApprovalPassword((shown) => !shown)} className="rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700">
+                  {showApprovalPassword ? "Masquer" : "Voir"}
+                </button>
+              </div>
+            </div>
+            {approvalError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{approvalError}</p>}
+            <div className="flex gap-2">
+              <button type="button" onClick={() => { setApprovalTarget(null); setApprovalPassword(""); setApprovalError(""); }}
+                disabled={actionLoading === `approve-${approvalTarget.id}`}
+                className="flex-1 rounded-xl bg-slate-100 px-3 py-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50">Annuler</button>
+              <button type="submit" disabled={approvalPassword.trim().length < 6 || actionLoading === `approve-${approvalTarget.id}`}
+                className="flex-1 rounded-xl bg-emerald-600 px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-50">
+                {actionLoading === `approve-${approvalTarget.id}` ? "Activation..." : "Valider et créer"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Accès initiaux à communiquer après activation */}
+      {approvedAccess && (
+        <div role="dialog" aria-modal="true" aria-labelledby="initial-access-title" className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div>
+              <h3 id="initial-access-title" className="text-base font-bold text-slate-900">Cabinet activé : accès initiaux</h3>
+              <p className="text-xs text-slate-600 mt-1">
+                Communiquez ces accès au médecin et à l'assistante. Le mot de passe saisi est commun au premier accès et ne sera plus affiché après fermeture.
+              </p>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div className="rounded-xl border border-slate-200 p-3 space-y-1">
+                <p className="font-bold text-slate-900">Médecin</p>
+                <p>Email : {approvedAccess.doctorEmail}</p>
+              </div>
+              {approvedAccess.assistantEmail && (
+                <div className="rounded-xl border border-slate-200 p-3 space-y-1">
+                  <p className="font-bold text-slate-900">Assistante</p>
+                  <p>Email : {approvedAccess.assistantEmail}</p>
+                </div>
+              )}
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-1">
+                <p className="font-bold text-emerald-900">Mot de passe initial que tu as défini</p>
+                <p className="font-mono text-sm break-all select-all text-emerald-950">{approvedAccess.initialPassword}</p>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const lines = [
+                    `Médecin : ${approvedAccess.doctorEmail} / ${approvedAccess.initialPassword}`,
+                    approvedAccess.assistantEmail
+                      ? `Assistante : ${approvedAccess.assistantEmail} / ${approvedAccess.initialPassword}`
+                      : null,
+                  ].filter(Boolean);
+                  try {
+                    await navigator.clipboard.writeText(lines.join("\n"));
+                    showFeedback("success", "Accès copiés.");
+                  } catch {
+                    showFeedback("error", "Copie indisponible. Sélectionnez les accès affichés.");
+                  }
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white font-semibold text-xs"
+              >
+                Copier les accès
+              </button>
+              <button
+                type="button"
+                onClick={() => setApprovedAccess(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-semibold text-xs"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modale Réinitialisation Mot de passe */}
