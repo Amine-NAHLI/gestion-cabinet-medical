@@ -20,6 +20,11 @@ export type ClinicInfo = {
 export type VisitData = {
   id: number;
   amountToPay: number;
+  consultationFee?: number;
+  consultationIsRefundable?: boolean;
+  additionalActs?: Array<{ name: string; fee: number; isRefundable?: boolean }>;
+  isPerformedBySubstitute?: boolean;
+  performedByName?: string | null;
   hasCustomAmount?: boolean;
   createdAt: string;
   paidAt?: string | null;
@@ -90,6 +95,45 @@ export default function StatsCharts({
     const averageFee = paidWithFee.length > 0 ? Math.round(totalCollected / paidWithFee.length) : 0;
     const paymentRate = totalVisits > 0 ? Math.round((paidVisits.length / totalVisits) * 100) : 100;
 
+    // Ventilation financière détaillée (Consultations vs Actes, Remboursable vs Non remboursable, Titulaire vs Remplaçant)
+    let consultationsBaseTotal = 0;
+    let additionalActsTotal = 0;
+    let refundableTotal = 0;
+    let nonRefundableTotal = 0;
+    let substituteCount = 0;
+    let substituteTotal = 0;
+    let titularCount = 0;
+    let titularTotal = 0;
+
+    for (const v of paidVisits) {
+      const acts = v.additionalActs || [];
+      const actsSum = acts.reduce((acc, a) => acc + (Number(a.fee) || 0), 0);
+      const baseFee = v.consultationFee !== undefined ? Number(v.consultationFee) : Math.max(0, v.amountToPay - actsSum);
+
+      consultationsBaseTotal += baseFee;
+      additionalActsTotal += actsSum;
+
+      if (v.consultationIsRefundable !== false) {
+        refundableTotal += baseFee;
+      } else {
+        nonRefundableTotal += baseFee;
+      }
+
+      for (const act of acts) {
+        const af = Number(act.fee) || 0;
+        if (act.isRefundable !== false) refundableTotal += af;
+        else nonRefundableTotal += af;
+      }
+
+      if (v.isPerformedBySubstitute) {
+        substituteCount += 1;
+        substituteTotal += v.amountToPay;
+      } else {
+        titularCount += 1;
+        titularTotal += v.amountToPay;
+      }
+    }
+
     return {
       totalVisits,
       paidCount: paidVisits.length,
@@ -97,7 +141,15 @@ export default function StatsCharts({
       totalCollected,
       totalPending,
       averageFee,
-      paymentRate
+      paymentRate,
+      consultationsBaseTotal,
+      additionalActsTotal,
+      refundableTotal,
+      nonRefundableTotal,
+      substituteCount,
+      substituteTotal,
+      titularCount,
+      titularTotal,
     };
   }, [filteredVisits]);
 
@@ -489,14 +541,36 @@ export default function StatsCharts({
       doc.setTextColor(3, 105, 161);
       doc.text(`${formatPdfNumber(statsSummary.averageFee)} DH`, 18 + (colW + 4) * 2, kpiY + 11.5);
 
-      // 6. Tableau détaillé des prestations
+      // 6. Tableau détaillé des prestations (avec actes complémentaires, remboursable et praticien)
       const tableData = filteredVisits.map((v, idx) => {
         const d = new Date(v.createdAt);
         const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
         const timeStr = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
         const patientName = [v.patientLastName, v.patientFirstName].filter(Boolean).join(' ').toUpperCase() || `Patient #${v.id}`;
-        const ageStr = v.patientAge ? `${v.patientAge} ans` : "—";
-        const motiveStr = v.disease || "Consultation médicale standard";
+        const practitionerTag = v.isPerformedBySubstitute
+          ? `\n[Remplaçant : ${v.performedByName || 'Dr. Remplaçant'}]`
+          : '';
+        const acts = v.additionalActs || [];
+        const actsText = acts.length > 0
+          ? `\n+ ${acts.map(a => `${a.name} (${formatPdfNumber(a.fee)} DH - ${a.isRefundable ? 'Remb.' : 'NR'})`).join(', ')}`
+          : '';
+        const actsRef = acts.filter(a => a.isRefundable !== false).reduce((s, a) => s + Number(a.fee || 0), 0);
+        const actsNonRef = acts.filter(a => a.isRefundable === false).reduce((s, a) => s + Number(a.fee || 0), 0);
+        const consultFee = Math.max(0, Number(v.consultationFee ?? (v.amountToPay - actsRef - actsNonRef)));
+        const rembAmount = (v.consultationIsRefundable !== false ? consultFee : 0) + actsRef;
+        const nonRembAmount = (v.consultationIsRefundable === false ? consultFee : 0) + actsNonRef;
+        const consultTag = consultFee > 0 ? ` (${formatPdfNumber(consultFee)} DH - ${v.consultationIsRefundable !== false ? 'Remb.' : 'NR'})` : '';
+        const motiveStr = `${v.disease || "Consultation médicale standard"}${consultTag}${actsText}${practitionerTag}`;
+
+        const rembStr =
+          rembAmount > 0 && nonRembAmount > 0
+            ? `Remb : ${formatPdfNumber(rembAmount)} DH\nNon remb : ${formatPdfNumber(nonRembAmount)} DH`
+            : rembAmount > 0
+            ? `Remb : ${formatPdfNumber(rembAmount)} DH`
+            : nonRembAmount > 0
+            ? `Non remb : ${formatPdfNumber(nonRembAmount)} DH`
+            : "0 DH (Gratuit)";
+
         const isPaid = v.paymentStatus === 'paid';
         const methodStr = v.paymentMethod === 'card' ? 'Carte' : v.paymentMethod === 'check' ? 'Chèque' : v.paymentMethod === 'insurance' ? 'Mutuelle' : 'Espèces';
         const amountStr = v.amountToPay > 0 ? `${formatPdfNumber(v.amountToPay)} DH` : "0 DH";
@@ -505,8 +579,8 @@ export default function StatsCharts({
           String(idx + 1).padStart(2, '0'),
           `${dateStr}\n${timeStr}`,
           patientName,
-          ageStr,
           motiveStr,
+          rembStr,
           isPaid ? `PAYÉ (${methodStr})` : "EN ATTENTE",
           amountStr,
         ];
@@ -515,7 +589,7 @@ export default function StatsCharts({
       autoTable(doc, {
         startY: kpiY + 21,
         margin: { left: 14, right: 14 },
-        head: [["N°", "Date & Heure", "Patient", "Âge", "Motif de Consultation", "Règlement", "Montant"]],
+        head: [["N°", "Date & Heure", "Patient", "Motif, Actes & Praticien", "Mutuelle", "Règlement", "Montant"]],
         body: tableData.length > 0 ? tableData : [["—", "—", "Aucune consultation enregistrée sur la période", "—", "—", "—", "0.00 DH"]],
         foot: [
           [
@@ -547,20 +621,20 @@ export default function StatsCharts({
           fillColor: [248, 250, 252],
         },
         columnStyles: {
-          0: { cellWidth: 9, halign: "center" },
-          1: { cellWidth: 26, fontSize: 6.5 },
-          2: { cellWidth: 44, fontStyle: "bold" },
-          3: { cellWidth: 13, halign: "center" },
-          4: { cellWidth: 46 },
-          5: { cellWidth: 24, halign: "center", fontStyle: "bold", fontSize: 6.5 },
-          6: { cellWidth: 20, halign: "right", fontStyle: "bold" },
+          0: { cellWidth: 8, halign: "center" },
+          1: { cellWidth: 23, fontSize: 6.5 },
+          2: { cellWidth: 36, fontStyle: "bold" },
+          3: { cellWidth: 58 },
+          4: { cellWidth: 16, halign: "center", fontSize: 6.5 },
+          5: { cellWidth: 22, halign: "center", fontStyle: "bold", fontSize: 6.5 },
+          6: { cellWidth: 19, halign: "right", fontStyle: "bold" },
         },
       });
 
-      // 7. Ventilation des règlements & Attestation de clôture
+      // 7. Ventilation des règlements, Remboursable/Non-Remboursable & Attestation de clôture
       const finalY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 8 : startY + 60;
-      const bottomY = finalY > pageHeight - 48 ? 20 : finalY;
-      if (finalY > pageHeight - 48) {
+      const bottomY = finalY > pageHeight - 64 ? 20 : finalY;
+      if (finalY > pageHeight - 64) {
         doc.addPage();
       }
 
@@ -568,20 +642,49 @@ export default function StatsCharts({
       const cashTotal = filteredVisits.filter(v => v.paymentMethod === 'cash' && v.paymentStatus === 'paid').reduce((acc, v) => acc + (v.amountToPay || 0), 0);
       const cardTotal = filteredVisits.filter(v => v.paymentMethod === 'card' && v.paymentStatus === 'paid').reduce((acc, v) => acc + (v.amountToPay || 0), 0);
       const checkTotal = filteredVisits.filter(v => v.paymentMethod === 'check' && v.paymentStatus === 'paid').reduce((acc, v) => acc + (v.amountToPay || 0), 0);
+      const insuranceTotal = filteredVisits.filter(v => v.paymentMethod === 'insurance' && v.paymentStatus === 'paid').reduce((acc, v) => acc + (v.amountToPay || 0), 0);
+      const freeCount = filteredVisits.filter(v => v.paymentMethod === 'free' && v.paymentStatus === 'paid').length;
 
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(14, bottomY, 114, 11, 1.5, 1.5, 'FD');
+      doc.roundedRect(14, bottomY, pageWidth - 28, 19, 1.5, 1.5, 'FD');
       doc.setFontSize(6.5);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(71, 85, 105);
-      doc.text("RÉPARTITION :", 17, bottomY + 6.5);
+      doc.text("MODES DE RÈGLEMENT :", 17, bottomY + 5.5);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(15, 23, 42);
-      doc.text(`Espèces : ${formatPdfNumber(cashTotal)} DH  •  Carte : ${formatPdfNumber(cardTotal)} DH  •  Chèque : ${formatPdfNumber(checkTotal)} DH`, 38, bottomY + 6.5);
+      doc.text(
+        `Espèces : ${formatPdfNumber(cashTotal)} DH  •  Carte : ${formatPdfNumber(cardTotal)} DH  •  Chèque : ${formatPdfNumber(checkTotal)} DH  •  Mutuelle : ${formatPdfNumber(insuranceTotal)} DH  •  Gratuit : ${freeCount}`,
+        52,
+        bottomY + 5.5
+      );
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(71, 85, 105);
+      doc.text("VENTILATION MÉTIER :", 17, bottomY + 11);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        `Consultations : ${formatPdfNumber(statsSummary.consultationsBaseTotal)} DH  •  Actes complémentaires : ${formatPdfNumber(statsSummary.additionalActsTotal)} DH  •  Remboursable : ${formatPdfNumber(statsSummary.refundableTotal)} DH  •  Non remboursable : ${formatPdfNumber(statsSummary.nonRefundableTotal)} DH`,
+        52,
+        bottomY + 11
+      );
+
+      if (statsSummary.substituteCount > 0) {
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(67, 56, 202);
+        doc.text("PRATICIENS :", 17, bottomY + 16.5);
+        doc.setFont('helvetica', 'normal');
+        doc.text(
+          `Titulaire : ${statsSummary.titularCount} visites (${formatPdfNumber(statsSummary.titularTotal)} DH)  •  Remplaçant : ${statsSummary.substituteCount} visites (${formatPdfNumber(statsSummary.substituteTotal)} DH)`,
+          52,
+          bottomY + 16.5
+        );
+      }
 
       // Texte d'attestation légale
-      const certifY = bottomY + 16;
+      const certifY = bottomY + 24;
       doc.setFontSize(7.5);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(71, 85, 105);
@@ -620,12 +723,16 @@ export default function StatsCharts({
         doc.text(`Dr. ${doctorName}`, stampX + stampW / 2, certifY + 14, { align: "center" });
       }
 
-      // 8. Pied de page discret sur la page courante
-      doc.setFontSize(6.5);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(148, 163, 184);
-      doc.text("MonCabinet Platform • Document confidentiel à usage interne et comptable", 14, pageHeight - 8);
-      doc.text(`Page 1/1 • Imprimé le ${now.toLocaleDateString('fr-FR')}`, pageWidth - 14, pageHeight - 8, { align: "right" });
+      // 8. Pied de page discret sur toutes les pages
+      const totalPages = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFontSize(6.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(148, 163, 184);
+        doc.text("MonCabinet Platform • Document confidentiel à usage interne et comptable", 14, pageHeight - 8);
+        doc.text(`Page ${p}/${totalPages} • Imprimé le ${now.toLocaleDateString('fr-FR')}`, pageWidth - 14, pageHeight - 8, { align: "right" });
+      }
 
       doc.save(`Releve_Activite_${period}_${now.toISOString().split("T")[0]}.pdf`);
     } catch (err: unknown) {
@@ -710,6 +817,37 @@ export default function StatsCharts({
           </div>
         </div>
 
+        {/* 2 bis. Ventilation Financière Détaillée (Consultations vs Actes, Remboursable vs Non Remboursable) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Consultations de base</p>
+            <p className="text-lg font-bold text-slate-900 tabular-nums mt-1">
+              {statsSummary.consultationsBaseTotal.toLocaleString('fr-FR')} <span className="text-xs font-normal text-slate-500">DH</span>
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-white border border-slate-200/90 shadow-2xs">
+            <p className="text-[11px] font-bold text-indigo-600 uppercase tracking-wider">Actes complémentaires</p>
+            <p className="text-lg font-bold text-indigo-950 tabular-nums mt-1">
+              {statsSummary.additionalActsTotal.toLocaleString('fr-FR')} <span className="text-xs font-normal text-indigo-600">DH</span>
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 shadow-2xs">
+            <p className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider">Part Remboursable</p>
+            <p className="text-lg font-bold text-emerald-950 tabular-nums mt-1">
+              {statsSummary.refundableTotal.toLocaleString('fr-FR')} <span className="text-xs font-normal text-emerald-700">DH</span>
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 shadow-2xs">
+            <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Part Non Remboursable</p>
+            <p className="text-lg font-bold text-slate-900 tabular-nums mt-1">
+              {statsSummary.nonRefundableTotal.toLocaleString('fr-FR')} <span className="text-xs font-normal text-slate-500">DH</span>
+            </p>
+          </div>
+        </div>
+
         {/* 3. Graphiques d'Activité & de Pathologie */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
@@ -765,9 +903,9 @@ export default function StatsCharts({
               <thead className="bg-slate-50/80 border-b border-slate-200/80 text-slate-500 font-medium text-[11px]">
                 <tr>
                   <th className="py-3 px-5">Patient</th>
-                  <th className="py-3 px-4">Âge</th>
                   <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Motif</th>
+                  <th className="py-3 px-4">Motif &amp; Actes réalisés</th>
+                  <th className="py-3 px-4">Remboursable</th>
                   <th className="py-3 px-4">Statut</th>
                   <th className="py-3 px-5 text-right">Montant</th>
                 </tr>
@@ -785,20 +923,62 @@ export default function StatsCharts({
                     const dateFormatted = d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
                     const timeFormatted = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
                     const isPaid = visit.paymentStatus === 'paid';
+                    const acts = visit.additionalActs || [];
+                    const actsRef = acts.filter((a) => a.isRefundable !== false).reduce((s, a) => s + Number(a.fee || 0), 0);
+                    const actsNonRef = acts.filter((a) => a.isRefundable === false).reduce((s, a) => s + Number(a.fee || 0), 0);
+                    const consultFee = Math.max(0, Number(visit.consultationFee ?? (visit.amountToPay - actsRef - actsNonRef)));
+                    const rembAmount = (visit.consultationIsRefundable !== false ? consultFee : 0) + actsRef;
+                    const nonRembAmount = (visit.consultationIsRefundable === false ? consultFee : 0) + actsNonRef;
 
                     return (
                       <tr key={visit.id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="py-3 px-5 font-medium text-slate-900">
-                          {visit.patientLastName} {visit.patientFirstName}
+                          <div>{visit.patientLastName} {visit.patientFirstName}</div>
+                          {visit.patientAge ? (
+                            <span className="text-[11px] text-slate-400 font-normal">{visit.patientAge} ans</span>
+                          ) : null}
                         </td>
-                        <td className="py-3 px-4 text-slate-600 tabular-nums">
-                          {visit.patientAge ? `${visit.patientAge} ans` : "—"}
-                        </td>
-                        <td className="py-3 px-4 text-slate-500 tabular-nums">
+                        <td className="py-3 px-4 text-slate-500 tabular-nums whitespace-nowrap">
                           {dateFormatted} · {timeFormatted}
                         </td>
                         <td className="py-3 px-4 text-slate-700">
-                          {visit.disease || "Consultation"}
+                          <div className="font-medium text-slate-800">{visit.disease || "Consultation"}</div>
+                          {acts.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {acts.map((a, idx) => (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-semibold"
+                                >
+                                  + {a.name} ({a.fee} DH)
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {visit.isPerformedBySubstitute && (
+                            <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.2 rounded bg-purple-50 text-purple-800 border border-purple-200 text-[10px] font-bold">
+                              Remplaçant : {visit.performedByName || "Dr. Remplaçant"}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="flex flex-col gap-1 items-start">
+                            {rembAmount > 0 && (
+                              <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200 tabular-nums">
+                                Remb : {rembAmount.toLocaleString('fr-FR')} DH
+                              </span>
+                            )}
+                            {nonRembAmount > 0 && (
+                              <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-bold border bg-rose-50 text-rose-800 border-rose-200 tabular-nums">
+                                Non remb : {nonRembAmount.toLocaleString('fr-FR')} DH
+                              </span>
+                            )}
+                            {rembAmount === 0 && nonRembAmount === 0 && (
+                              <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-bold border bg-slate-100 text-slate-600 border-slate-200">
+                                Gratuit (0 DH)
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-4">
                           <span

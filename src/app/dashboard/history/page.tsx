@@ -7,14 +7,47 @@ import { getTenantClinicId } from "@/lib/tenant";
 import { getPlatformSettings } from "@/actions/platform";
 import { getClinicSettings } from "@/actions/settings";
 import HistoryClient from "./HistoryClient";
+import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
 
 export const dynamic = "force-dynamic";
 
 export default async function HistoryPage() {
+  const actor = await getClinicActor();
+  if (!actor || !await canAccessArea(actor, "canAccessDirectory")) {
+    return <div className="p-8">Accès à l'historique non autorisé.</div>;
+  }
   const session = await getServerSession(authOptions);
-  const user = session?.user as { role?: string } | undefined;
-  const role = user?.role;
-  const clinicId = await getTenantClinicId();
+  const user = session?.user as {
+    id?: string;
+    role?: string;
+    isSubstitute?: boolean;
+    substitutePermissions?: { canViewHistory?: boolean; canEditPatientClinical?: boolean } | null;
+  } | undefined;
+  const role = actor.role;
+  const currentUserId = actor.id;
+  const isSubstitute = actor.isSubstitute;
+  const subPerms = actor.substitutePermissions;
+  const clinicId = actor.clinicId;
+
+  const [platform, clinicSettings] = await Promise.all([
+    getPlatformSettings(),
+    getClinicSettings(clinicId),
+  ]);
+
+  const isAssistant = role === "assistant";
+  const secPerms = (clinicSettings as any)?.secretaryPermissions || {
+    showVitals: true,
+    showAntecedentsAllergies: false,
+    showMedicalNotesDiagnosis: false,
+    showPrescriptionsAndTests: false,
+    showFullHistory: false,
+  };
+
+  const canAssistantSeeHistory = !isAssistant || Boolean(secPerms.showFullHistory);
+  const canSeeDiagnosis = !isAssistant || Boolean(secPerms.showMedicalNotesDiagnosis);
+  const canSeeRxAndTests = !isAssistant || Boolean(secPerms.showPrescriptionsAndTests);
+  const canSeeVitals = !isAssistant || (secPerms.showVitals ?? true);
+  const canSeeAntecedents = !isAssistant || Boolean(secPerms.showAntecedentsAllergies);
 
   // Récupérer le plan du cabinet
   const [clinic] = await db
@@ -63,6 +96,14 @@ export default async function HistoryPage() {
       height: visits.height,
       documents: visits.documents,
       customData: visits.customData,
+      consultationFee: visits.consultationFee,
+      consultationIsRefundable: visits.consultationIsRefundable,
+      additionalActs: visits.additionalActs,
+      biologicalTests: visits.biologicalTests,
+      radiologicalTests: visits.radiologicalTests,
+      performedByUserId: visits.performedByUserId,
+      performedByName: visits.performedByName,
+      isPerformedBySubstitute: visits.isPerformedBySubstitute,
       createdAt: visits.createdAt,
     })
     .from(visits)
@@ -89,14 +130,23 @@ export default async function HistoryPage() {
     patientMap.set(p.id, p);
   }
 
-  // Filtrage standard si applicable
-  let finishedVisits = allVisits.filter((v) => v.status === "finished");
+  // Filtrage standard si applicable + restriction remplaçant si historique global désactivé
+  let visibleVisits = allVisits;
+  if (isSubstitute && subPerms?.canViewHistory !== true) {
+    visibleVisits = allVisits.filter((v) => v.performedByUserId === currentUserId);
+  }
+  if (!canAssistantSeeHistory) {
+    visibleVisits = [];
+  }
+
+  let finishedVisits = visibleVisits.filter((v) => v.status === "finished");
   let archivedCount = 0;
   let daysUntilReset = 30;
 
   if (isStandard) {
     archivedCount = finishedVisits.filter((v) => new Date(v.createdAt) < thirtyDaysAgo).length;
     finishedVisits = finishedVisits.filter((v) => new Date(v.createdAt) >= thirtyDaysAgo);
+    visibleVisits = visibleVisits.filter((v) => new Date(v.createdAt) >= thirtyDaysAgo);
 
     if (clinic?.subscriptionExpiresAt) {
       daysUntilReset = Math.max(
@@ -138,45 +188,78 @@ export default async function HistoryPage() {
       paymentStatus: v.paymentStatus,
       paymentMethod: v.paymentMethod,
       paidAt: v.paidAt ? v.paidAt.toISOString() : null,
-      disease: v.disease,
-      diagnosis: v.diagnosis,
-      notes: v.notes,
-      bloodPressure: v.bloodPressure,
-      heartRate: v.heartRate,
-      temperature: v.temperature ? String(v.temperature) : null,
-      weight: v.weight ? String(v.weight) : null,
-      height: v.height ? String(v.height) : null,
+      disease: canSeeDiagnosis ? v.disease : null,
+      diagnosis: canSeeDiagnosis ? v.diagnosis : null,
+      notes: canSeeDiagnosis ? v.notes : null,
+      bloodPressure: canSeeVitals ? v.bloodPressure : null,
+      heartRate: canSeeVitals ? v.heartRate : null,
+      temperature: canSeeVitals && v.temperature ? String(v.temperature) : null,
+      weight: canSeeVitals && v.weight ? String(v.weight) : null,
+      height: canSeeVitals && v.height ? String(v.height) : null,
+      consultationFee: isAssistant ? null : v.consultationFee ? String(v.consultationFee) : null,
+      consultationIsRefundable: v.consultationIsRefundable ?? true,
+      additionalActs: isAssistant ? [] : Array.isArray(v.additionalActs) ? v.additionalActs : [],
+      biologicalTests: canSeeRxAndTests && Array.isArray(v.biologicalTests) ? v.biologicalTests : [],
+      radiologicalTests: canSeeRxAndTests && Array.isArray(v.radiologicalTests) ? v.radiologicalTests : [],
+      performedByName: v.performedByName || null,
+      isPerformedBySubstitute: Boolean(v.isPerformedBySubstitute),
       createdAt: v.createdAt.toISOString(),
-      documents: Array.isArray(v.documents) ? (v.documents as any) : [],
-      medicines: prescriptionsByVisit.get(v.id) || [],
+      documents: isAssistant && !canSeeRxAndTests ? [] : Array.isArray(v.documents) ? (v.documents as any) : [],
+      medicines: canSeeRxAndTests ? prescriptionsByVisit.get(v.id) || [] : [],
       patient: {
-        ...p,
+        id: p.id,
+        firstName: p.firstName,
+        lastName: p.lastName,
+        phone: p.phone,
+        age: p.age,
+        birthDate: "birthDate" in p ? p.birthDate : null,
+        mutuelle: p.mutuelle,
+        cin: p.cin,
+        gender: p.gender,
+        address: p.address,
+        city: "city" in p ? p.city : null,
+        hasCurrentMedication: canSeeAntecedents && "hasCurrentMedication" in p ? p.hasCurrentMedication : false,
+        currentMedications: canSeeAntecedents && "currentMedications" in p ? p.currentMedications : null,
+        medicationPrescribedBy: canSeeAntecedents && "medicationPrescribedBy" in p ? p.medicationPrescribedBy : null,
+        bloodGroup: canSeeAntecedents ? p.bloodGroup : null,
+        allergies: canSeeAntecedents ? p.allergies : null,
+        antecedents: canSeeAntecedents ? p.antecedents : null,
+        pathologies: canSeeAntecedents && Array.isArray((p as any).pathologies) ? (p as any).pathologies : [],
         createdAt: p.createdAt instanceof Date ? p.createdAt.toISOString() : String(p.createdAt),
       },
     };
   });
 
   // Regrouper l'historique complet longitudinal par patient
-  const formattedPatients = allPatients.map((p) => {
-    const patientVisits = allVisits
+  const visiblePatientIds = isSubstitute && subPerms?.canViewHistory !== true
+    ? new Set(visibleVisits.map((visit) => visit.patientId)) : null;
+  const formattedPatients = allPatients.filter((p) => !visiblePatientIds || visiblePatientIds.has(p.id)).map((p) => {
+    const patientVisits = visibleVisits
       .filter((v) => v.patientId === p.id)
       .map((v) => ({
         id: v.id,
         date: v.createdAt.toISOString(),
-        disease: v.disease,
-        diagnosis: v.diagnosis,
-        notes: v.notes,
+        disease: canSeeDiagnosis ? v.disease : null,
+        diagnosis: canSeeDiagnosis ? v.diagnosis : null,
+        notes: canSeeDiagnosis ? v.notes : null,
         status: v.status,
-        bloodPressure: v.bloodPressure,
-        heartRate: v.heartRate,
-        temperature: v.temperature ? String(v.temperature) : null,
-        weight: v.weight ? String(v.weight) : null,
-        height: v.height ? String(v.height) : null,
+        bloodPressure: canSeeVitals ? v.bloodPressure : null,
+        heartRate: canSeeVitals ? v.heartRate : null,
+        temperature: canSeeVitals && v.temperature ? String(v.temperature) : null,
+        weight: canSeeVitals && v.weight ? String(v.weight) : null,
+        height: canSeeVitals && v.height ? String(v.height) : null,
         amountToPay: v.amountToPay ? String(v.amountToPay) : null,
+        consultationFee: isAssistant ? null : v.consultationFee ? String(v.consultationFee) : null,
+        consultationIsRefundable: v.consultationIsRefundable ?? true,
+        additionalActs: isAssistant ? [] : Array.isArray(v.additionalActs) ? v.additionalActs : [],
+        biologicalTests: canSeeRxAndTests && Array.isArray(v.biologicalTests) ? v.biologicalTests : [],
+        radiologicalTests: canSeeRxAndTests && Array.isArray(v.radiologicalTests) ? v.radiologicalTests : [],
+        performedByName: v.performedByName || null,
+        isPerformedBySubstitute: Boolean(v.isPerformedBySubstitute),
         paymentStatus: v.paymentStatus,
         paymentMethod: v.paymentMethod,
-        documents: Array.isArray(v.documents) ? (v.documents as any) : [],
-        medicines: prescriptionsByVisit.get(v.id) || [],
+        documents: isAssistant && !canSeeRxAndTests ? [] : Array.isArray(v.documents) ? (v.documents as any) : [],
+        medicines: canSeeRxAndTests ? prescriptionsByVisit.get(v.id) || [] : [],
       }));
 
     const lastVisit = patientVisits.length > 0 ? patientVisits[0] : null;
@@ -187,31 +270,36 @@ export default async function HistoryPage() {
       lastName: p.lastName,
       phone: p.phone,
       age: p.age,
+      birthDate: (p as any).birthDate || null,
       mutuelle: p.mutuelle,
       cin: p.cin,
       gender: p.gender,
-      bloodGroup: p.bloodGroup,
-      allergies: p.allergies,
-      antecedents: p.antecedents,
+      bloodGroup: canSeeAntecedents ? p.bloodGroup : null,
+      allergies: canSeeAntecedents ? p.allergies : null,
+      antecedents: canSeeAntecedents ? p.antecedents : null,
       address: p.address,
+      city: p.city,
+      hasCurrentMedication: canSeeAntecedents ? p.hasCurrentMedication : false,
+      currentMedications: canSeeAntecedents ? p.currentMedications : null,
+      medicationPrescribedBy: canSeeAntecedents ? p.medicationPrescribedBy : null,
+      pathologies: canSeeAntecedents && Array.isArray((p as any).pathologies) ? (p as any).pathologies : [],
       createdAt: p.createdAt.toISOString(),
       visits: patientVisits,
       lastVisitDate: lastVisit ? lastVisit.date : null,
-      totalVisits: patientVisits.length,
-      finishedVisitsCount: patientVisits.filter((v) => v.status === "finished").length,
+      totalVisits: canAssistantSeeHistory ? patientVisits.length : 0,
+      finishedVisitsCount: canAssistantSeeHistory
+        ? patientVisits.filter((v) => v.status === "finished").length
+        : 0,
     };
   });
-
-  const [platform, clinicSettings] = await Promise.all([
-    getPlatformSettings(),
-    getClinicSettings(clinicId),
-  ]);
 
   return (
     <HistoryClient
       visits={formattedVisits}
       patients={formattedPatients}
       role={role}
+      isSubstitute={isSubstitute}
+      secretaryPermissions={secPerms}
       isStandard={isStandard}
       archivedCount={archivedCount}
       daysUntilReset={daysUntilReset}

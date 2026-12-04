@@ -1,6 +1,9 @@
 import { db } from "@/db";
 import { visits, patients, clinics } from "@/db/schema";
 import { eq, and } from "drizzle-orm";
+import { getServerSession } from "next-auth/next";
+import { authOptions } from "@/lib/authOptions";
+import { redirect } from "next/navigation";
 import { getTenantClinicId } from "@/lib/tenant";
 import { getClinicSettings } from "@/actions/settings";
 import { getPlatformSettings } from "@/actions/platform";
@@ -10,8 +13,22 @@ import Link from "next/link";
 export const dynamic = "force-dynamic";
 
 export default async function StatsPage() {
+  const session = await getServerSession(authOptions);
+  const userSession = session?.user as {
+    role?: string;
+    isSubstitute?: boolean;
+    substitutePermissions?: { canViewStats?: boolean } | null;
+  } | undefined;
+  const isSubstitute = Boolean(userSession?.isSubstitute);
+  if (isSubstitute && !userSession?.substitutePermissions?.canViewStats) {
+    redirect("/dashboard");
+  }
+
   const clinicId = await getTenantClinicId();
   const settings = await getClinicSettings(clinicId);
+  if (userSession?.role === "assistant" && settings.secretaryPermissions?.canAccessStats === false) {
+    redirect("/dashboard");
+  }
 
   // Vérifier le plan du cabinet
   const [clinic] = await db
@@ -123,6 +140,9 @@ export default async function StatsPage() {
     .select({
       id: visits.id,
       amountToPay: visits.amountToPay,
+      consultationFee: visits.consultationFee,
+      consultationIsRefundable: visits.consultationIsRefundable,
+      additionalActs: visits.additionalActs,
       createdAt: visits.createdAt,
       paidAt: visits.paidAt,
       paymentMethod: visits.paymentMethod,
@@ -130,6 +150,8 @@ export default async function StatsPage() {
       diagnosis: visits.diagnosis,
       paymentStatus: visits.paymentStatus,
       status: visits.status,
+      isPerformedBySubstitute: visits.isPerformedBySubstitute,
+      performedByName: visits.performedByName,
       patientFirstName: patients.firstName,
       patientLastName: patients.lastName,
       patientAge: patients.age,
@@ -138,13 +160,35 @@ export default async function StatsPage() {
     .innerJoin(patients, eq(visits.patientId, patients.id))
     .where(and(eq(visits.clinicId, clinicId), eq(visits.status, "finished")));
 
-  const clientVisits = allVisits.map((v) => ({
-    ...v,
-    amountToPay: v.amountToPay ? parseFloat(v.amountToPay as string) : 0,
-    hasCustomAmount: v.amountToPay !== null && v.amountToPay !== undefined,
-    createdAt: v.createdAt.toISOString(),
-    paidAt: v.paidAt ? v.paidAt.toISOString() : null,
-  }));
+  const clientVisits = allVisits.map((v) => {
+    const totalNum = v.amountToPay ? parseFloat(v.amountToPay as string) : 0;
+    const baseNum = v.consultationFee ? parseFloat(v.consultationFee as string) : totalNum;
+    const actsList = Array.isArray(v.additionalActs)
+      ? (v.additionalActs as Array<{ name: string; fee: any; isRefundable?: boolean }>).map((a) => ({
+          name: a.name || "Acte",
+          fee: typeof a.fee === "number" ? a.fee : parseFloat(String(a.fee || 0)) || 0,
+          isRefundable: Boolean(a.isRefundable),
+        }))
+      : [];
+
+    return {
+      ...v,
+      amountToPay: totalNum,
+      consultationFee: baseNum,
+      consultationIsRefundable: v.consultationIsRefundable ?? true,
+      additionalActs: actsList,
+      isPerformedBySubstitute: Boolean(v.isPerformedBySubstitute),
+      performedByName: v.performedByName || null,
+      hasCustomAmount: v.amountToPay !== null && v.amountToPay !== undefined,
+      createdAt: v.createdAt.toISOString(),
+      paidAt: v.paidAt ? v.paidAt.toISOString() : null,
+    };
+  });
+
+  const subVisits = clientVisits.filter((v) => v.isPerformedBySubstitute);
+  const subTotalRevenue = subVisits.reduce((acc, v) => acc + v.amountToPay, 0);
+  const titularVisits = clientVisits.filter((v) => !v.isPerformedBySubstitute);
+  const titularTotalRevenue = titularVisits.reduce((acc, v) => acc + v.amountToPay, 0);
 
   const clinicInfo = {
     clinicName: settings?.clinicName || "",
@@ -171,6 +215,35 @@ export default async function StatsPage() {
           Activité clinique, recettes et répartition des consultations.
         </p>
       </div>
+
+      {!isSubstitute && subVisits.length > 0 && (
+        <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-700 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <span className="material-symbols-outlined text-[20px]">badge</span>
+            </div>
+            <div>
+              <h3 className="text-xs font-bold text-indigo-950 uppercase tracking-wider">
+                Récapitulatif Activité Titulaire vs Remplaçant
+              </h3>
+              <p className="text-xs text-indigo-900 mt-0.5">
+                Suivi séparé des actes pour le calcul de rétrocession d'honoraires.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <div className="px-3.5 py-2 rounded-xl bg-white border border-indigo-100 shadow-2xs">
+              <span className="text-[10px] font-bold text-slate-400 uppercase block">Médecin Titulaire</span>
+              <span className="font-bold text-slate-900">{titularVisits.length} visites · {titularTotalRevenue.toFixed(0)} DH</span>
+            </div>
+            <div className="px-3.5 py-2 rounded-xl bg-indigo-700 text-white shadow-2xs">
+              <span className="text-[10px] font-bold text-indigo-200 uppercase block">Médecin Remplaçant</span>
+              <span className="font-bold">{subVisits.length} visites · {subTotalRevenue.toFixed(0)} DH</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       <StatsCharts rawVisits={clientVisits} clinicInfo={clinicInfo} />
     </div>

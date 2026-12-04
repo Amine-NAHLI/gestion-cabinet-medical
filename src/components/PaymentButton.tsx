@@ -10,6 +10,15 @@ interface PaymentButtonProps {
   visitId: number;
   patientId: number;
   initialAmount: string | null;
+  initialPaymentMethod?: string | null;
+  initialIsPaid?: boolean;
+  consultationFee?: string | null;
+  consultationIsRefundable?: boolean;
+  additionalActs?: Array<{ name: string; fee: any; isRefundable?: boolean }>;
+  biologicalTests?: Array<{ name: string; category?: string; instructions?: string }>;
+  radiologicalTests?: Array<{ name: string; modality?: string; indication?: string }>;
+  diagnosis?: string | null;
+  notes?: string | null;
   patient: {
     firstName: string;
     lastName: string;
@@ -27,6 +36,15 @@ export default function PaymentButton({
   visitId,
   patientId,
   initialAmount,
+  initialPaymentMethod = null,
+  initialIsPaid = false,
+  consultationFee = null,
+  consultationIsRefundable = true,
+  additionalActs = [],
+  biologicalTests = [],
+  radiologicalTests = [],
+  diagnosis = null,
+  notes = null,
   patient,
   settings,
   prescriptionMedicines = [],
@@ -41,8 +59,10 @@ export default function PaymentButton({
   const [amount, setAmount] = useState<string>(
     initialAmount ? String(initialAmount) : defaultClinicFee
   );
-  const [paymentMethod, setPaymentMethod] = useState<string>("cash");
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<string>(
+    initialPaymentMethod || "cash"
+  );
+  const [isSuccess, setIsSuccess] = useState(Boolean(initialIsPaid));
 
   // États Impression
   const [isPrintingReceipt, setIsPrintingReceipt] = useState(false);
@@ -58,12 +78,14 @@ export default function PaymentButton({
   const [rdvDate, setRdvDate] = useState("");
   const [rdvTime, setRdvTime] = useState("10:00");
   const [rdvReason, setRdvReason] = useState("Consultation de contrôle");
+  const [rdvPhone, setRdvPhone] = useState(patient.phone || "");
   const [isSubmittingRdv, setIsSubmittingRdv] = useState(false);
 
   // Exécution du paiement
   async function handlePayment() {
-    const finalAmount = initialAmount ? parseFloat(initialAmount) : parseFloat(amount);
-    if (isNaN(finalAmount)) {
+    const rawAmount = initialAmount ? parseFloat(initialAmount) : parseFloat(amount);
+    const finalAmount = paymentMethod === "free" ? 0 : rawAmount;
+    if (isNaN(finalAmount) || finalAmount < 0) {
       alert("Veuillez saisir un montant valide.");
       return;
     }
@@ -124,10 +146,15 @@ export default function PaymentButton({
       alert("Veuillez sélectionner une date de rendez-vous.");
       return;
     }
+    const effectivePhone = (patient.phone || "").trim() || rdvPhone.trim();
+    if (!effectivePhone || effectivePhone.replace(/\D/g, "").length < 8) {
+      alert("Le numéro de téléphone du patient est obligatoire pour enregistrer un rendez-vous.");
+      return;
+    }
 
     setIsSubmittingRdv(true);
     try {
-      const res = await createAppointment(patientId, rdvDate, rdvTime, rdvReason);
+      const res = await createAppointment(patientId, rdvDate, rdvTime, rdvReason, rdvPhone || null);
       setIsSubmittingRdv(false);
       if (res.success) {
         setCurrentRdv({
@@ -185,7 +212,7 @@ export default function PaymentButton({
       )}
 
       {/* 2. BOUTON IMPRIMER L'ORDONNANCE */}
-      {hasPrescription ? (
+      {hasPrescription || biologicalTests.length > 0 || radiologicalTests.length > 0 ? (
         <button
           type="button"
           onClick={handlePrintPrescription}
@@ -193,7 +220,9 @@ export default function PaymentButton({
           title={`Imprimer l'ordonnance (${prescriptionMedicines.length} médicaments)`}
         >
           <span className="material-symbols-outlined text-[16px] text-sky-700">print</span>
-          <span>Imprimer Ordonnance ({prescriptionMedicines.length})</span>
+          <span>
+            Imprimer Ordonnance ({prescriptionMedicines.length + biologicalTests.length + radiologicalTests.length})
+          </span>
         </button>
       ) : (
         <span className="text-[11px] text-slate-400 font-medium px-2 py-1">
@@ -381,6 +410,23 @@ export default function PaymentButton({
                 </div>
               </div>
 
+              {/* Téléphone requis si manquant sur la fiche patient */}
+              {!patient.phone?.trim() && (
+                <div>
+                  <label className="block text-xs font-semibold text-amber-800 mb-1">
+                    Numéro de téléphone du patient * (obligatoire pour le RDV)
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={rdvPhone}
+                    onChange={(e) => setRdvPhone(e.target.value)}
+                    placeholder="Ex: 06 12 34 56 78"
+                    className="w-full px-3 py-2 text-xs border border-amber-300 bg-amber-50/40 rounded-xl focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              )}
+
               {/* Motif */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -422,7 +468,10 @@ export default function PaymentButton({
       {isPrintingReceipt && (
         <ReceiptPDF
           patient={patient}
-          amount={initialAmount || amount}
+          amount={paymentMethod === "free" ? "0" : (initialAmount || amount)}
+          consultationFee={paymentMethod === "free" ? 0 : consultationFee}
+          consultationIsRefundable={consultationIsRefundable}
+          additionalActs={paymentMethod === "free" ? [] : additionalActs}
           paymentMethod={paymentMethod}
           date={new Date()}
           visitId={visitId}
@@ -442,6 +491,10 @@ export default function PaymentButton({
             cin: patient.cin,
           }}
           medicines={prescriptionMedicines}
+          biologicalTests={biologicalTests}
+          radiologicalTests={radiologicalTests}
+          diagnosis={diagnosis}
+          notes={notes}
           date={new Date()}
           settings={settings}
         />

@@ -8,6 +8,9 @@ interface ReceiptPDFProps {
     cin?: string | null;
   };
   amount: number | string;
+  consultationFee?: number | string | null;
+  consultationIsRefundable?: boolean;
+  additionalActs?: Array<{ name: string; fee: number | string; isRefundable?: boolean }>;
   paymentMethod?: string;
   date: Date;
   visitId: number;
@@ -27,6 +30,9 @@ interface ReceiptPDFProps {
 export default function ReceiptPDF({
   patient,
   amount,
+  consultationFee,
+  consultationIsRefundable = true,
+  additionalActs = [],
   paymentMethod = "cash",
   date,
   visitId,
@@ -145,17 +151,55 @@ export default function ReceiptPDF({
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
-          <tr>
-            <td className="py-4 px-4 font-semibold text-slate-800">
-              Consultation médicale et examen clinique
-            </td>
-            <td className="py-4 px-4 text-center font-medium text-slate-600">
-              {methodLabel[paymentMethod] || paymentMethod}
-            </td>
-            <td className="py-4 px-4 text-right font-black text-slate-900 text-base font-mono">
-              {amount} DH
-            </td>
-          </tr>
+          {additionalActs && additionalActs.length > 0 ? (
+            <>
+              <tr>
+                <td className="py-3.5 px-4 font-semibold text-slate-800">
+                  Consultation médicale et examen clinique{" "}
+                  <span className={`ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded ${consultationIsRefundable ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                    {consultationIsRefundable ? "Remboursable" : "Non remboursable"}
+                  </span>
+                </td>
+                <td className="py-3.5 px-4 text-center font-medium text-slate-600">
+                  {methodLabel[paymentMethod] || paymentMethod}
+                </td>
+                <td className="py-3.5 px-4 text-right font-bold text-slate-900 font-mono">
+                  {Number(consultationFee ?? amount)} DH
+                </td>
+              </tr>
+              {additionalActs.map((act, idx) => (
+                <tr key={idx}>
+                  <td className="py-3 px-4 font-medium text-slate-700">
+                    + {act.name}{" "}
+                    <span className={`ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded ${act.isRefundable !== false ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                      {act.isRefundable !== false ? "Remboursable" : "Non remboursable"}
+                    </span>
+                  </td>
+                  <td className="py-3 px-4 text-center text-xs text-slate-500">—</td>
+                  <td className="py-3 px-4 text-right font-bold text-slate-900 font-mono">
+                    {Number(act.fee || 0)} DH
+                  </td>
+                </tr>
+              ))}
+            </>
+          ) : (
+            <tr>
+              <td className="py-4 px-4 font-semibold text-slate-800">
+                Consultation médicale et examen clinique
+                {Number(amount) > 0 && (
+                  <span className={`ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded ${consultationIsRefundable ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                    {consultationIsRefundable ? "Remboursable" : "Non remboursable"}
+                  </span>
+                )}
+              </td>
+              <td className="py-4 px-4 text-center font-medium text-slate-600">
+                {methodLabel[paymentMethod] || paymentMethod}
+              </td>
+              <td className="py-4 px-4 text-right font-black text-slate-900 text-base font-mono">
+                {amount} DH
+              </td>
+            </tr>
+          )}
         </tbody>
         <tfoot className="bg-slate-50 border-t-2 border-slate-300 font-black">
           <tr>

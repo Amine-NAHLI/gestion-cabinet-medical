@@ -5,6 +5,9 @@ import Link from "next/link";
 import { exportClinicPatientsData } from "@/actions/settings";
 import { downloadFilledPrescriptionPdf } from "@/lib/prescriptionTemplateUtils";
 import { updatePatient, deletePatient } from "@/actions/patients";
+import { calculateAgeFromBirthDate } from "@/lib/ageUtils";
+import { DEFAULT_PATHOLOGIES_CATALOG } from "@/lib/pathologiesCatalog";
+import { updatePatientPathologies } from "@/actions/pathologies";
 import AddPatientModal from "@/components/AddPatientModal";
 
 export interface ClinicalDocument {
@@ -35,6 +38,13 @@ export interface PatientVisitRecord {
   paymentMethod?: string | null;
   documents?: ClinicalDocument[];
   medicines?: Array<{ name: string; instructions: string }>;
+  consultationFee?: string | null;
+  consultationIsRefundable?: boolean | null;
+  additionalActs?: Array<{ name: string; fee: any; isRefundable?: boolean }> | null;
+  biologicalTests?: Array<{ name: string; category?: string; instructions?: string }> | null;
+  radiologicalTests?: Array<{ name: string; modality?: string; indication?: string }> | null;
+  performedByName?: string | null;
+  isPerformedBySubstitute?: boolean;
 }
 
 export interface PatientHistoryProfile {
@@ -43,6 +53,7 @@ export interface PatientHistoryProfile {
   lastName: string;
   phone: string;
   age: number;
+  birthDate?: string | null;
   mutuelle: string | null;
   cin: string | null;
   gender: string | null;
@@ -50,6 +61,11 @@ export interface PatientHistoryProfile {
   allergies: string | null;
   antecedents: string | null;
   address: string | null;
+  city?: string | null;
+  hasCurrentMedication?: boolean | null;
+  currentMedications?: string | null;
+  medicationPrescribedBy?: string | null;
+  pathologies?: string[];
   createdAt: string;
   visits: PatientVisitRecord[];
   lastVisitDate: string | null;
@@ -75,6 +91,13 @@ export interface HistoryVisitItem {
   height?: string | null;
   documents?: ClinicalDocument[];
   medicines?: Array<{ name: string; instructions: string }>;
+  consultationFee?: string | null;
+  consultationIsRefundable?: boolean | null;
+  additionalActs?: Array<{ name: string; fee: any; isRefundable?: boolean }> | null;
+  biologicalTests?: Array<{ name: string; category?: string; instructions?: string }> | null;
+  radiologicalTests?: Array<{ name: string; modality?: string; indication?: string }> | null;
+  performedByName?: string | null;
+  isPerformedBySubstitute?: boolean;
   patient: {
     id: number;
     firstName: string;
@@ -88,6 +111,10 @@ export interface HistoryVisitItem {
     allergies?: string | null;
     antecedents?: string | null;
     address?: string | null;
+    city?: string | null;
+    hasCurrentMedication?: boolean | null;
+    currentMedications?: string | null;
+    medicationPrescribedBy?: string | null;
     createdAt?: string;
   };
   createdAt: string;
@@ -97,6 +124,14 @@ interface HistoryClientProps {
   visits: HistoryVisitItem[];
   patients: PatientHistoryProfile[];
   role?: string;
+  isSubstitute?: boolean;
+  secretaryPermissions?: {
+    showVitals?: boolean;
+    showAntecedentsAllergies?: boolean;
+    showMedicalNotesDiagnosis?: boolean;
+    showPrescriptionsAndTests?: boolean;
+    showFullHistory?: boolean;
+  } | null;
   isStandard?: boolean;
   archivedCount?: number;
   daysUntilReset?: number;
@@ -126,11 +161,17 @@ export default function HistoryClient({
   visits: initialVisits,
   patients: initialPatients,
   role,
+  isSubstitute = false,
+  secretaryPermissions,
   isStandard = false,
   archivedCount = 0,
   daysUntilReset = 30,
   clinicSettings,
 }: HistoryClientProps) {
+  const isAssistant = role === "assistant";
+  const canAssistantSeeHistory = !isAssistant || Boolean(secretaryPermissions?.showFullHistory);
+  const canSeeAntecedents = !isAssistant || Boolean(secretaryPermissions?.showAntecedentsAllergies);
+
   // Navigation entre les deux perspectives : Par Patient vs Journal chronologique
   const [activeTab, setActiveTab] = useState<"patients" | "visits">("patients");
 
@@ -148,10 +189,13 @@ export default function HistoryClient({
   // Recherche & filtres universels
   const [search, setSearch] = useState("");
   const [patientFilter, setPatientFilter] = useState<"all" | "allergies" | "antecedents" | "with_visits" | "without_visits">("all");
+  const [selectedPathology, setSelectedPathology] = useState<string>("all");
+  const [filterPractitioner, setFilterPractitioner] = useState<"all" | "titular" | "substitute">("all");
   const [filterPayment, setFilterPayment] = useState<"all" | "paid" | "pending">("all");
   const [filterDocument, setFilterDocument] = useState<"all" | "with_docs">("all");
   const [filterPeriod, setFilterPeriod] = useState<"all" | "today" | "week" | "month">("all");
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
+  const [newPathologyInput, setNewPathologyInput] = useState("");
 
   // Tiroirs d'inspection
   const [selectedPatientDossier, setSelectedPatientDossier] = useState<PatientHistoryProfile | null>(null);
@@ -161,6 +205,9 @@ export default function HistoryClient({
   const [editingPatient, setEditingPatient] = useState<PatientHistoryProfile | null>(null);
   const [editMutuelleChoice, setEditMutuelleChoice] = useState("");
   const [editCustomMutuelle, setEditCustomMutuelle] = useState("");
+  const [editBirthDate, setEditBirthDate] = useState("");
+  const [editAge, setEditAge] = useState("");
+  const [editingPatientHasMed, setEditingPatientHasMed] = useState(false);
 
   // Visualiseur de documents haute définition
   const [activeViewerDoc, setActiveViewerDoc] = useState<{
@@ -179,9 +226,12 @@ export default function HistoryClient({
     setTimeout(() => setToast(null), 3500);
   }
 
-  // Pré-remplissage du sélecteur mutuelle lors de l'édition
+  // Pré-remplissage du sélecteur mutuelle et des traitements lors de l'édition
   useEffect(() => {
     if (editingPatient) {
+      setEditingPatientHasMed(Boolean(editingPatient.hasCurrentMedication));
+      setEditBirthDate(editingPatient.birthDate || "");
+      setEditAge(String(editingPatient.age ?? ""));
       const val = editingPatient.mutuelle || "";
       const KNOWN = ["CNSS", "CNOPS", "FAR", "Saham", "RMA", "AXA", "Wafa Assurance", "AtlantaSanad", "MGPAP"];
       if (!val) {
@@ -252,6 +302,10 @@ export default function HistoryClient({
         allergies: (formData.get("allergies") as string) || null,
         antecedents: (formData.get("antecedents") as string) || null,
         address: (formData.get("address") as string) || null,
+        city: (formData.get("city") as string) || null,
+        hasCurrentMedication: formData.get("hasCurrentMedication") === "true",
+        currentMedications: (formData.get("currentMedications") as string) || null,
+        medicationPrescribedBy: (formData.get("medicationPrescribedBy") as string) || null,
       };
 
       setPatientsList((prev) =>
@@ -331,6 +385,47 @@ export default function HistoryClient({
     return null;
   };
 
+  // Pathologies disponibles + compteurs par pathologie
+  const pathologyCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of patientsList) {
+      for (const pathName of p.pathologies || []) {
+        counts.set(pathName, (counts.get(pathName) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [patientsList]);
+
+  const availablePathologies = useMemo(() => {
+    const custom = Array.isArray(clinicSettings?.customPathologies)
+      ? (clinicSettings.customPathologies as string[])
+      : [];
+    const fromPatients = Array.from(pathologyCounts.keys());
+    return Array.from(new Set([...DEFAULT_PATHOLOGIES_CATALOG, ...custom, ...fromPatients]));
+  }, [clinicSettings, pathologyCounts]);
+
+  async function handleTogglePatientPathology(patientId: number, pathName: string) {
+    const clean = pathName.trim();
+    if (!clean) return;
+    const target = patientsList.find((p) => p.id === patientId);
+    if (!target) return;
+    const current = target.pathologies || [];
+    const exists = current.some((p) => p.toLowerCase() === clean.toLowerCase());
+    const next = exists
+      ? current.filter((p) => p.toLowerCase() !== clean.toLowerCase())
+      : [...current, clean];
+
+    const res = await updatePatientPathologies(patientId, next);
+    if (res.success) {
+      setPatientsList((prev) =>
+        prev.map((p) => (p.id === patientId ? { ...p, pathologies: next } : p))
+      );
+      showToast(exists ? `Pathologie « ${clean} » retirée` : `Pathologie « ${clean} » ajoutée`);
+    } else if (res.error) {
+      showToast(res.error);
+    }
+  }
+
   // Filtrage des patients (Vue Par Patient)
   const filteredPatients = useMemo(() => {
     return patientsList.filter((p) => {
@@ -338,6 +433,12 @@ export default function HistoryClient({
       if (patientFilter === "antecedents" && !p.antecedents) return false;
       if (patientFilter === "with_visits" && p.totalVisits === 0) return false;
       if (patientFilter === "without_visits" && p.totalVisits > 0) return false;
+      if (
+        selectedPathology !== "all" &&
+        !(p.pathologies || []).some((pt) => pt.toLowerCase() === selectedPathology.toLowerCase())
+      ) {
+        return false;
+      }
 
       if (!search.trim()) return true;
       const q = search.toLowerCase();
@@ -348,6 +449,7 @@ export default function HistoryClient({
       const mutuelle = (p.mutuelle || "").toLowerCase();
       const allergies = (p.allergies || "").toLowerCase();
       const antecedents = (p.antecedents || "").toLowerCase();
+      const pathologiesStr = (p.pathologies || []).join(" ").toLowerCase();
 
       const hasMatchingVisit = p.visits.some(
         (v) =>
@@ -365,10 +467,11 @@ export default function HistoryClient({
         mutuelle.includes(q) ||
         allergies.includes(q) ||
         antecedents.includes(q) ||
+        pathologiesStr.includes(q) ||
         hasMatchingVisit
       );
     });
-  }, [patientsList, search, patientFilter]);
+  }, [patientsList, search, patientFilter, selectedPathology]);
 
   // Filtrage des consultations (Vue Journal chronologique)
   const filteredVisits = useMemo(() => {
@@ -381,6 +484,8 @@ export default function HistoryClient({
       if (filterPayment === "paid" && item.paymentStatus !== "paid") return false;
       if (filterPayment === "pending" && item.paymentStatus === "paid") return false;
       if (filterDocument === "with_docs" && (!item.documents || item.documents.length === 0)) return false;
+      if (filterPractitioner === "titular" && item.isPerformedBySubstitute) return false;
+      if (filterPractitioner === "substitute" && !item.isPerformedBySubstitute) return false;
 
       const itemTime = new Date(item.createdAt).getTime();
       if (filterPeriod === "today" && itemTime < startOfToday) return false;
@@ -420,7 +525,7 @@ export default function HistoryClient({
         Boolean(documentMatch)
       );
     });
-  }, [visitsList, search, filterPayment, filterDocument, filterPeriod]);
+  }, [visitsList, search, filterPayment, filterDocument, filterPeriod, filterPractitioner]);
 
   // Statistiques calculées pour la vue d'ensemble
   const totalPatientsCount = patientsList.length;
@@ -546,25 +651,27 @@ export default function HistoryClient({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("visits")}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-              activeTab === "visits"
-                ? "bg-white text-slate-900 shadow-2xs"
-                : "text-slate-600 hover:text-slate-900 hover:bg-white/50"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[17px]">history</span>
-            <span>Journal des Consultations</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                activeTab === "visits" ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700"
+          {canAssistantSeeHistory && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("visits")}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
+                activeTab === "visits"
+                  ? "bg-white text-slate-900 shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-white/50"
               }`}
             >
-              {totalArchivedVisitsCount}
-            </span>
-          </button>
+              <span className="material-symbols-outlined text-[17px]">history</span>
+              <span>Journal des Consultations</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                  activeTab === "visits" ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700"
+                }`}
+              >
+                {totalArchivedVisitsCount}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Sélecteur de vue (Tableau / Cartes) */}
@@ -624,29 +731,86 @@ export default function HistoryClient({
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100 text-xs">
           {activeTab === "patients" ? (
             /* Filtres spécifiques à la vue Par Patient */
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
-                {[
-                  { id: "all", label: "Tous les patients" },
-                  { id: "allergies", label: "Avec allergies" },
-                  { id: "antecedents", label: "Avec antécédents" },
-                  { id: "with_visits", label: "Avec consultations" },
-                  { id: "without_visits", label: "Nouveaux inscrits" },
-                ].map((f) => (
+            <div className="space-y-2.5 w-full">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+                  {[
+                    { id: "all", label: "Tous les patients" },
+                    ...(canSeeAntecedents
+                      ? [
+                          { id: "allergies", label: "Avec allergies" },
+                          { id: "antecedents", label: "Avec antécédents" },
+                        ]
+                      : []),
+                    ...(canAssistantSeeHistory
+                      ? [
+                          { id: "with_visits", label: "Avec consultations" },
+                          { id: "without_visits", label: "Nouveaux inscrits" },
+                        ]
+                      : []),
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setPatientFilter(f.id as any)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                        patientFilter === f.id
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Classement par Pathologie */}
+              {canSeeAntecedents && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                  <span className="text-[11px] font-bold text-slate-500 mr-1 flex items-center gap-1">
+                    <span className="material-symbols-outlined text-[14px] text-indigo-600">category</span>
+                    <span>Pathologies :</span>
+                  </span>
                   <button
-                    key={f.id}
                     type="button"
-                    onClick={() => setPatientFilter(f.id as any)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
-                      patientFilter === f.id
-                        ? "bg-white text-slate-900 shadow-2xs"
-                        : "text-slate-500 hover:text-slate-800"
+                    onClick={() => setSelectedPathology("all")}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer border ${
+                      selectedPathology === "all"
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
                     }`}
                   >
-                    {f.label}
+                    Toutes
                   </button>
-                ))}
-              </div>
+                  {Array.from(pathologyCounts.entries()).map(([pathName, count]) => (
+                    <button
+                      key={pathName}
+                      type="button"
+                      onClick={() => setSelectedPathology(selectedPathology === pathName ? "all" : pathName)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer border inline-flex items-center gap-1 ${
+                        selectedPathology === pathName
+                          ? "bg-indigo-600 text-white border-indigo-600"
+                          : "bg-indigo-50/60 text-indigo-900 border-indigo-200 hover:bg-indigo-100"
+                      }`}
+                    >
+                      <span>{pathName}</span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                          selectedPathology === pathName ? "bg-indigo-800 text-white" : "bg-white text-indigo-700"
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  ))}
+                  {pathologyCounts.size === 0 && (
+                    <span className="text-[11px] text-slate-400 italic">
+                      Ouvrez une fiche patient ou une consultation pour classer un patient par pathologie.
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             /* Filtres spécifiques au Journal des Consultations */
@@ -706,6 +870,29 @@ export default function HistoryClient({
                 <span className="material-symbols-outlined text-[13px]">attach_file</span>
                 <span>Avec bilans joints</span>
               </button>
+
+              {role === "doctor" && !isSubstitute && (
+                <div className="flex items-center gap-1 p-0.5 bg-indigo-50/70 rounded-lg border border-indigo-200/70">
+                  {[
+                    { id: "all", label: "Tous praticiens" },
+                    { id: "titular", label: "Titulaire" },
+                    { id: "substitute", label: "Remplaçant" },
+                  ].map((pr) => (
+                    <button
+                      key={pr.id}
+                      type="button"
+                      onClick={() => setFilterPractitioner(pr.id as any)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                        filterPractitioner === pr.id
+                          ? "bg-indigo-700 text-white shadow-2xs"
+                          : "text-indigo-900 hover:bg-indigo-100/70"
+                      }`}
+                    >
+                      {pr.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1058,6 +1245,12 @@ export default function HistoryClient({
                               Motif : {item.disease}
                             </div>
                           )}
+                          {item.isPerformedBySubstitute && (
+                            <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                              <span className="material-symbols-outlined text-[12px]">badge</span>
+                              <span>Remplaçant : {item.performedByName || "Dr. Remplaçant"}</span>
+                            </span>
+                          )}
                         </td>
 
                         {/* Prescription & Bilans */}
@@ -1261,6 +1454,12 @@ export default function HistoryClient({
                         <span className="font-mono font-medium">CIN : {selectedPatientDossier.cin}</span>
                       </>
                     )}
+                    {selectedPatientDossier.city && (
+                      <>
+                        <span>•</span>
+                        <span className="font-medium text-slate-700">Ville : {selectedPatientDossier.city}</span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1298,35 +1497,138 @@ export default function HistoryClient({
 
             {/* Corps Scrollable du Dossier */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5 text-xs">
-              {/* Alerte Vigilance Médicale */}
-              {(selectedPatientDossier.allergies || selectedPatientDossier.antecedents) ? (
-                <div className="p-3.5 rounded-xl bg-rose-50/80 border border-rose-200 text-xs space-y-1.5">
-                  <div className="flex items-center gap-1.5 font-bold text-rose-950 uppercase tracking-wider text-[10px]">
-                    <span className="material-symbols-outlined text-[15px] text-rose-600">warning</span>
-                    <span>Vigilance médicale du patient</span>
-                  </div>
-                  <div className="space-y-1 pt-0.5">
-                    {selectedPatientDossier.allergies && (
-                      <div className="text-rose-900 font-bold">
-                        Allergies : {selectedPatientDossier.allergies}
-                      </div>
-                    )}
-                    {selectedPatientDossier.antecedents && (
-                      <div className="text-amber-900 font-semibold">
-                        Antécédents majeurs : {selectedPatientDossier.antecedents}
-                      </div>
-                    )}
-                  </div>
+              {/* Alerte Vigilance Médicale & Pathologies */}
+              {!canSeeAntecedents ? (
+                <div className="p-3.5 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-500 flex items-center gap-2.5">
+                  <span className="material-symbols-outlined text-[18px] text-slate-400">lock</span>
+                  <span>Données cliniques, antécédents et pathologies masqués par le praticien (secret médical).</span>
                 </div>
               ) : (
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-500 text-xs flex items-center gap-2">
-                  <span className="material-symbols-outlined text-[16px] text-emerald-600">verified</span>
-                  <span>Aucune allergie ni antécédent médical particulier signalé.</span>
-                </div>
+                <>
+                  {(selectedPatientDossier.allergies || selectedPatientDossier.antecedents || selectedPatientDossier.hasCurrentMedication) ? (
+                    <div className="p-3.5 rounded-xl bg-rose-50/80 border border-rose-200 text-xs space-y-1.5">
+                      <div className="flex items-center gap-1.5 font-bold text-rose-950 uppercase tracking-wider text-[10px]">
+                        <span className="material-symbols-outlined text-[15px] text-rose-600">warning</span>
+                        <span>Vigilance médicale du patient</span>
+                      </div>
+                      <div className="space-y-1 pt-0.5">
+                        {selectedPatientDossier.allergies && (
+                          <div className="text-rose-900 font-bold">
+                            Allergies : {selectedPatientDossier.allergies}
+                          </div>
+                        )}
+                        {selectedPatientDossier.antecedents && (
+                          <div className="text-amber-900 font-semibold">
+                            Antécédents majeurs : {selectedPatientDossier.antecedents}
+                          </div>
+                        )}
+                        {selectedPatientDossier.hasCurrentMedication && (
+                          <div className="text-amber-900 font-semibold pt-1 border-t border-rose-200/50">
+                            Traitements en cours : <strong className="text-slate-900">{selectedPatientDossier.currentMedications || "Non détaillé"}</strong>
+                            {selectedPatientDossier.medicationPrescribedBy && (
+                              <span className="text-amber-800 text-[11px] block mt-0.5">
+                                Prescrit par : {selectedPatientDossier.medicationPrescribedBy}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-500 text-xs flex items-center gap-2">
+                      <span className="material-symbols-outlined text-[16px] text-emerald-600">verified</span>
+                      <span>Aucune allergie ni antécédent médical particulier signalé.</span>
+                    </div>
+                  )}
+
+                  {/* Classement par Pathologie (Modifiable par le médecin) */}
+                  <div className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-200/80 space-y-2.5">
+                    <span className="text-[10px] font-bold text-indigo-950 uppercase tracking-wider flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[15px] text-indigo-600">category</span>
+                      <span>Pathologies classées ({(selectedPatientDossier.pathologies || []).length})</span>
+                    </span>
+
+                    {(selectedPatientDossier.pathologies || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(selectedPatientDossier.pathologies || []).map((pt) => (
+                          <span
+                            key={pt}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold"
+                          >
+                            <span>{pt}</span>
+                            {role === "doctor" && (
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePatientPathology(selectedPatientDossier.id, pt)}
+                                className="text-indigo-200 hover:text-white cursor-pointer ml-0.5"
+                                title="Retirer"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {role === "doctor" && (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={newPathologyInput}
+                            onChange={(e) => setNewPathologyInput(e.target.value)}
+                            placeholder="Ajouter une pathologie (ex: Diabète Type 2)..."
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white text-xs focus:outline-none focus:border-indigo-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (newPathologyInput.trim()) {
+                                handleTogglePatientPathology(selectedPatientDossier.id, newPathologyInput.trim());
+                                setNewPathologyInput("");
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Ajouter
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {availablePathologies.slice(0, 10).map((cat) => {
+                            const active = (selectedPatientDossier.pathologies || []).some(
+                              (p) => p.toLowerCase() === cat.toLowerCase()
+                            );
+                            if (active) return null;
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => handleTogglePatientPathology(selectedPatientDossier.id, cat)}
+                                className="px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-800 hover:bg-indigo-100 text-[10px] font-semibold cursor-pointer"
+                              >
+                                + {cat}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
 
               {/* Historique chronologique complet des consultations de ce patient */}
-              <div className="space-y-3.5">
+              {!canAssistantSeeHistory ? (
+                <div className="p-6 text-center rounded-2xl border border-slate-200 bg-slate-50 space-y-1.5">
+                  <span className="material-symbols-outlined text-[28px] text-slate-400 block">lock</span>
+                  <p className="font-bold text-slate-800 text-xs">Historique médical confidentiel</p>
+                  <p className="text-[11px] text-slate-500">
+                    L'accès à l'historique des consultations et diagnostics est réservé au praticien.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3.5">
                 <div className="flex items-center justify-between">
                   <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                     <span className="material-symbols-outlined text-[17px] text-slate-500">history_edu</span>
@@ -1577,6 +1879,7 @@ export default function HistoryClient({
                   </div>
                 )}
               </div>
+              )}
             </div>
 
             {/* Footer Slide-over */}
@@ -1682,9 +1985,17 @@ export default function HistoryClient({
                     })}
                   </span>
                 </div>
-                <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
-                  Dossier #{selectedVisitDossier.id}
-                </span>
+                <div className="flex items-center gap-2">
+                  {selectedVisitDossier.isPerformedBySubstitute && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 border border-indigo-200 text-[10px] font-bold">
+                      <span className="material-symbols-outlined text-[12px]">badge</span>
+                      <span>Remplaçant : {selectedVisitDossier.performedByName || "Dr. Remplaçant"}</span>
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                    Dossier #{selectedVisitDossier.id}
+                  </span>
+                </div>
               </div>
 
               {/* Alerte Vigilance */}
@@ -1863,37 +2174,130 @@ export default function HistoryClient({
                 )}
               </div>
 
-              {/* Statut Financier & Règlement */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold block">
-                    Mode de règlement
+              {/* Bilans & Examens Prescrits */}
+              {((selectedVisitDossier.biologicalTests && selectedVisitDossier.biologicalTests.length > 0) ||
+                (selectedVisitDossier.radiologicalTests && selectedVisitDossier.radiologicalTests.length > 0)) && (
+                <div className="p-4 rounded-xl bg-violet-50/60 border border-violet-200/80 space-y-3">
+                  <span className="text-xs font-bold text-violet-950 uppercase tracking-wider flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[16px] text-violet-700">biotech</span>
+                    <span>Bilans & Examens ordonnés</span>
                   </span>
-                  <span className="font-bold text-slate-900 text-xs">
-                    {PAYMENT_METHOD_LABELS[selectedVisitDossier.paymentMethod || "cash"] || selectedVisitDossier.paymentMethod}
-                  </span>
-                  {selectedVisitDossier.paidAt && (
-                    <span className="text-[11px] text-slate-500 block mt-0.5">
-                      Encaissé le {new Date(selectedVisitDossier.paidAt).toLocaleDateString("fr-FR")}
-                    </span>
+
+                  {selectedVisitDossier.biologicalTests && selectedVisitDossier.biologicalTests.length > 0 && (
+                    <div>
+                      <span className="text-[10px] font-bold text-violet-800 uppercase tracking-wider block mb-1">
+                        Analyses Biologiques ({selectedVisitDossier.biologicalTests.length})
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedVisitDossier.biologicalTests.map((b, bIdx) => (
+                          <span
+                            key={bIdx}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-violet-200 text-slate-800 text-xs font-semibold shadow-2xs"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-violet-600" />
+                            <span>{b.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedVisitDossier.radiologicalTests && selectedVisitDossier.radiologicalTests.length > 0 && (
+                    <div>
+                      <span className="text-[10px] font-bold text-sky-800 uppercase tracking-wider block mb-1">
+                        Imagerie Médicale & Radiologie ({selectedVisitDossier.radiologicalTests.length})
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedVisitDossier.radiologicalTests.map((r, rIdx) => (
+                          <span
+                            key={rIdx}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-slate-800 text-xs font-semibold shadow-2xs"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-sky-600" />
+                            <span>{r.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
                   )}
                 </div>
+              )}
 
-                <div className="text-right">
-                  <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold block">
-                    Honoraires
-                  </span>
-                  <span className="text-base font-bold text-slate-900 tabular-nums">
-                    {selectedVisitDossier.amountToPay ? `${selectedVisitDossier.amountToPay} DH` : "0 DH"}
-                  </span>
-                  <span
-                    className={`text-[10px] font-bold block ${
-                      selectedVisitDossier.paymentStatus === "paid" ? "text-emerald-700" : "text-amber-700"
-                    }`}
-                  >
-                    {selectedVisitDossier.paymentStatus === "paid" ? "Payé" : "En attente"}
-                  </span>
+              {/* Statut Financier & Ventilation Multi-Actes */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200/80">
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold block">
+                      Mode de règlement
+                    </span>
+                    <span className="font-bold text-slate-900 text-xs">
+                      {PAYMENT_METHOD_LABELS[selectedVisitDossier.paymentMethod || "cash"] || selectedVisitDossier.paymentMethod}
+                    </span>
+                    {selectedVisitDossier.paidAt && (
+                      <span className="text-[11px] text-slate-500 block mt-0.5">
+                        Encaissé le {new Date(selectedVisitDossier.paidAt).toLocaleDateString("fr-FR")}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="text-right">
+                    <span className="text-[10px] text-slate-400 uppercase tracking-wider font-bold block">
+                      Total Encaissé
+                    </span>
+                    <span className="text-base font-bold text-slate-900 tabular-nums">
+                      {selectedVisitDossier.amountToPay ? `${selectedVisitDossier.amountToPay} DH` : "0 DH"}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold block ${
+                        selectedVisitDossier.paymentStatus === "paid" ? "text-emerald-700" : "text-amber-700"
+                      }`}
+                    >
+                      {selectedVisitDossier.paymentStatus === "paid" ? "Payé" : "En attente"}
+                    </span>
+                  </div>
                 </div>
+
+                {/* Ventilation interne pour le praticien */}
+                {role === "doctor" && (
+                  <div className="space-y-1.5 pt-1 text-xs">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                      Ventilation des honoraires :
+                    </span>
+                    <div className="flex items-center justify-between text-slate-700">
+                      <span>• Consultation de base :</span>
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <span>{selectedVisitDossier.consultationFee || selectedVisitDossier.amountToPay || "0"} DH</span>
+                        <span className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                          selectedVisitDossier.consultationIsRefundable !== false
+                            ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                            : "bg-slate-100 text-slate-600 border border-slate-200"
+                        }`}>
+                          {selectedVisitDossier.consultationIsRefundable !== false ? "Remboursable" : "Non remb."}
+                        </span>
+                      </div>
+                    </div>
+
+                    {selectedVisitDossier.additionalActs && selectedVisitDossier.additionalActs.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-slate-200/60">
+                        {selectedVisitDossier.additionalActs.map((act, aIdx) => (
+                          <div key={aIdx} className="flex items-center justify-between text-slate-700 pl-2">
+                            <span className="truncate max-w-[200px]">+{act.name} :</span>
+                            <div className="flex items-center gap-1.5 font-semibold">
+                              <span>{act.fee} DH</span>
+                              <span className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                                act.isRefundable
+                                  ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                  : "bg-slate-100 text-slate-600 border border-slate-200"
+                              }`}>
+                                {act.isRefundable ? "Remboursable" : "Non remb."}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1977,13 +2381,28 @@ export default function HistoryClient({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Âge</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-700 font-semibold">Date de naissance</label>
+                    {editAge && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                        {editAge} ans
+                      </span>
+                    )}
+                  </div>
                   <input
-                    name="age"
-                    type="number"
-                    defaultValue={editingPatient.age}
+                    name="birthDate"
+                    type="date"
+                    max={new Date().toISOString().split("T")[0]}
+                    value={editBirthDate}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEditBirthDate(val);
+                      const calc = calculateAgeFromBirthDate(val);
+                      if (calc !== null) setEditAge(String(calc));
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-slate-900 text-xs"
                   />
+                  <input type="hidden" name="age" value={editAge} />
                 </div>
                 <div>
                   <label className="block text-slate-700 font-semibold mb-1">CIN</label>
@@ -2088,14 +2507,93 @@ export default function HistoryClient({
                 />
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-semibold mb-1">Adresse de résidence</label>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Ville de résidence</label>
+                  <input
+                    name="city"
+                    defaultValue={editingPatient.city || ""}
+                    placeholder="Casablanca, Rabat..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1">Adresse</label>
+                  <input
+                    name="address"
+                    defaultValue={editingPatient.address || ""}
+                    placeholder="Quartier, rue..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Traitements en cours */}
+              <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-slate-800 font-semibold text-xs flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-amber-700 text-sm">medication</span>
+                    <span>Prend des médicaments actuellement ?</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingPatientHasMed(false)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                        !editingPatientHasMed
+                          ? "bg-white text-slate-800 shadow-xs border border-slate-300"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      Non
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPatientHasMed(true)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                        editingPatientHasMed
+                          ? "bg-amber-600 text-white shadow-xs"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      Oui
+                    </button>
+                  </div>
+                </div>
+
                 <input
-                  name="address"
-                  defaultValue={editingPatient.address || ""}
-                  placeholder="Ville, quartier..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-slate-900"
+                  type="hidden"
+                  name="hasCurrentMedication"
+                  value={editingPatientHasMed ? "true" : "false"}
                 />
+
+                {editingPatientHasMed && (
+                  <div className="space-y-2 pt-2 border-t border-amber-200/70">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Médicaments pris
+                      </label>
+                      <textarea
+                        rows={2}
+                        name="currentMedications"
+                        defaultValue={editingPatient.currentMedications || ""}
+                        placeholder="Ex: Kardegic 75mg, Glucophage 1000mg..."
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Prescrit par
+                      </label>
+                      <input
+                        name="medicationPrescribedBy"
+                        defaultValue={editingPatient.medicationPrescribedBy || ""}
+                        placeholder="Ex: Cardiologue, Médecin traitant..."
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
