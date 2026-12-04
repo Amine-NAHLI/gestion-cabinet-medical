@@ -8,6 +8,7 @@ import { db } from "@/db";
 import { users, clinics } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import DashboardShell from "@/components/DashboardShell";
+import SubstituteLockedView from "@/components/SubstituteLockedView";
 import { getTenantClinicId } from "@/lib/tenant";
 
 export default async function DashboardLayout({
@@ -27,26 +28,55 @@ export default async function DashboardLayout({
     email?: string | null;
   } | undefined;
 
-  const role = userSession?.role || "assistant";
+  let role = userSession?.role || "assistant";
   const userId = parseInt(userSession?.id || "0");
-  const clinicId = await getTenantClinicId();
+  let clinicId = await getTenantClinicId();
 
   // Récupérer le statut utilisateur en direct (avatar, isOnboarded, hasSeenTour)
   const [currentUser] = await db
     .select({
       id: users.id,
+      clinicId: users.clinicId,
       name: users.name,
       email: users.email,
       avatarUrl: users.avatarUrl,
       isOnboarded: users.isOnboarded,
       role: users.role,
+      status: users.status,
+      isSubstitute: users.isSubstitute,
+      substituteStartDate: users.substituteStartDate,
+      substituteEndDate: users.substituteEndDate,
+      substitutePermissions: users.substitutePermissions,
+      hasSeenUpdateAnnouncement: users.hasSeenUpdateAnnouncement,
       notificationPreferences: users.notificationPreferences,
     })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
 
-  const hasSeenTour = Boolean((currentUser?.notificationPreferences as any)?.hasSeenTour);
+  if (currentUser?.status === "suspended") {
+    redirect("/login?suspended=1");
+  }
+  if (currentUser) {
+    role = currentUser.role;
+    clinicId = currentUser.clinicId || clinicId;
+  }
+
+  // Vérifier validité temporelle si compte remplaçant
+  let isSubstituteLockedBeforeStart = false;
+  if (currentUser?.isSubstitute) {
+    const now = new Date();
+    if (currentUser.substituteStartDate) {
+      const start = new Date(currentUser.substituteStartDate);
+      start.setHours(0, 0, 0, 0);
+      if (now < start) isSubstituteLockedBeforeStart = true;
+    }
+    if (currentUser.substituteEndDate) {
+      const end = new Date(currentUser.substituteEndDate);
+      end.setHours(23, 59, 59, 999);
+      if (now > end) redirect("/login?expired=1");
+    }
+  }
 
   // Si c'est un médecin et qu'il n'a pas encore fait son onboarding initial, redirection immédiate
   if (role === "doctor" && currentUser && !currentUser.isOnboarded) {
@@ -67,6 +97,18 @@ export default async function DashboardLayout({
     .limit(1);
 
   const settings = await getClinicSettings();
+
+  if (isSubstituteLockedBeforeStart && currentUser?.substituteStartDate) {
+    return (
+      <SubstituteLockedView
+        clinicName={clinic?.name || settings.clinicName || "MonCabinet"}
+        doctorName={settings.doctorName}
+        substituteName={currentUser.name || "Médecin remplaçant"}
+        startDate={currentUser.substituteStartDate.toISOString()}
+        endDate={currentUser.substituteEndDate ? currentUser.substituteEndDate.toISOString() : null}
+      />
+    );
+  }
   const unreadChatCount = role === "doctor" ? await getUnreadChatCount() : 0;
   const activeConsultation = role === "doctor" ? await getActiveConsultation() : null;
 
@@ -88,12 +130,23 @@ export default async function DashboardLayout({
       activeConsultation={activeConsultation}
       todayStr={todayStr}
       plan={settings?.subscription?.plan || clinic?.plan || "pro"}
+      secretaryPermissions={(settings as any)?.secretaryPermissions || null}
+      isSubstitute={Boolean(currentUser?.isSubstitute)}
+      substitutePermissions={(currentUser?.substitutePermissions as any) || null}
+      substituteEndDate={
+        currentUser?.substituteEndDate ? currentUser.substituteEndDate.toISOString() : null
+      }
+      showUpdateAnnouncement={Boolean(
+        currentUser &&
+          currentUser.hasSeenUpdateAnnouncement === false &&
+          !currentUser.isSubstitute &&
+          (role === "doctor" || role === "assistant")
+      )}
       user={{
         name: currentUser?.name || userSession?.name,
         email: currentUser?.email || userSession?.email,
         avatarUrl: currentUser?.avatarUrl || null,
         isOnboarded: currentUser?.isOnboarded ?? true,
-        hasSeenTour,
       }}
     >
       {children}
