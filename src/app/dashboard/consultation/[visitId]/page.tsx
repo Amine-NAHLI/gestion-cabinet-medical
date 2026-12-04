@@ -4,21 +4,24 @@ import { redirect } from "next/navigation";
 import { db } from "@/db";
 import { visits, patients, prescriptions, appointments } from "@/db/schema";
 import { getClinicSettings } from "@/actions/settings";
+import { getPrescriptionTemplates } from "@/actions/prescriptionTemplates";
 import { eq, and, ne, desc, inArray } from "drizzle-orm";
 import { getTenantClinicId } from "@/lib/tenant";
 import Link from "next/link";
 import ConsultationClient from "./ConsultationClient";
+import { canConsult, getClinicActor } from "@/lib/clinicActor";
+import { markConsultationActive } from "@/actions/consultation";
 
 export const dynamic = "force-dynamic";
 
 export default async function ConsultationPage({ params }: { params: Promise<{ visitId: string }> }) {
-  const session = await getServerSession(authOptions);
-  const user = session?.user as { role?: string } | undefined;
-  if (!session || user?.role !== "doctor") redirect("/dashboard");
+  const actor = await getClinicActor();
+  if (!canConsult(actor)) redirect("/dashboard");
+  const user = actor!;
 
   const resolvedParams = await params;
   const visitId = parseInt(resolvedParams.visitId, 10);
-  const clinicId = await getTenantClinicId();
+  const clinicId = user.clinicId;
 
   // Vérification stricte que cette consultation appartient bien à ce cabinet médical
   const visitArray = await db
@@ -39,15 +42,13 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
     visit.visits.status !== "finished" &&
     visit.visits.status !== "cancelled"
   ) {
-    await db
-      .update(visits)
-      .set({ status: "consulting" })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)));
+    const result = await markConsultationActive(visitId, { skipRevalidate: true });
+    if (!result.success) redirect("/dashboard");
     visit.visits.status = "consulting";
   }
 
-  // Charger en parallèle : ordonnance courante, historique complet des visites passées, RDV et paramètres cabinet
-  const [prescriptionArray, previousVisitsRaw, patientAppointmentsRaw, settings] = await Promise.all([
+  // Charger en parallèle : ordonnance courante, historique complet des visites passées, RDV, paramètres cabinet et protocoles
+  const [prescriptionArray, previousVisitsRaw, patientAppointmentsRaw, settings, protocols] = await Promise.all([
     db.select().from(prescriptions).where(eq(prescriptions.visitId, visitId)),
     db
       .select()
@@ -67,6 +68,7 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
       .where(and(eq(appointments.patientId, patientId), eq(appointments.clinicId, clinicId)))
       .orderBy(desc(appointments.date)),
     getClinicSettings(),
+    getPrescriptionTemplates(),
   ]);
 
   const hasPrescription = prescriptionArray.length > 0;
@@ -92,7 +94,12 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
     );
   }
 
-  const pastVisits = previousVisitsRaw.map((v) => ({
+  const visiblePreviousVisits =
+    user.isSubstitute && user.substitutePermissions?.canViewHistory === false
+      ? previousVisitsRaw.filter((v) => v.performedByUserId === Number(user.id || 0))
+      : previousVisitsRaw;
+
+  const pastVisits = visiblePreviousVisits.map((v) => ({
     id: v.id,
     date: v.createdAt.toISOString(),
     status: v.status,
@@ -105,6 +112,11 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
     weight: v.weight ? String(v.weight) : null,
     height: v.height ? String(v.height) : null,
     amountToPay: v.amountToPay ? String(v.amountToPay) : null,
+    consultationFee: v.consultationFee ? String(v.consultationFee) : null,
+    consultationIsRefundable: v.consultationIsRefundable ?? true,
+    additionalActs: Array.isArray(v.additionalActs) ? v.additionalActs : [],
+    biologicalTests: Array.isArray(v.biologicalTests) ? v.biologicalTests : [],
+    radiologicalTests: Array.isArray(v.radiologicalTests) ? v.radiologicalTests : [],
     paymentStatus: v.paymentStatus,
     paymentMethod: v.paymentMethod,
     paidAt: v.paidAt ? v.paidAt.toISOString() : null,
@@ -123,6 +135,9 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
 
   const serializedPatient = {
     ...visit.patients,
+    pathologies: Array.isArray(visit.patients.pathologies)
+      ? (visit.patients.pathologies as string[])
+      : [],
     createdAt: visit.patients.createdAt.toISOString(),
   };
 
@@ -135,6 +150,11 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
     weight: visit.visits.weight ? String(visit.visits.weight) : null,
     height: visit.visits.height ? String(visit.visits.height) : null,
     amountToPay: visit.visits.amountToPay ? String(visit.visits.amountToPay) : null,
+    consultationFee: visit.visits.consultationFee ? String(visit.visits.consultationFee) : null,
+    consultationIsRefundable: visit.visits.consultationIsRefundable ?? true,
+    additionalActs: Array.isArray(visit.visits.additionalActs) ? visit.visits.additionalActs : [],
+    biologicalTests: Array.isArray(visit.visits.biologicalTests) ? visit.visits.biologicalTests : [],
+    radiologicalTests: Array.isArray(visit.visits.radiologicalTests) ? visit.visits.radiologicalTests : [],
     customData: Array.isArray(visit.visits.customData) ? visit.visits.customData : [],
     documents: Array.isArray(visit.visits.documents) ? visit.visits.documents : [],
   };
@@ -144,6 +164,7 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
 
   return (
     <ConsultationClient
+      isSubstitute={Boolean(user.isSubstitute)}
       visitId={visitId}
       initialData={serializedCurrentVisit}
       patient={serializedPatient}
@@ -152,6 +173,7 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
       pastVisits={pastVisits}
       pastAppointments={pastAppointments}
       settings={settings}
+      initialProtocols={protocols}
     />
   );
 }

@@ -1,0 +1,18 @@
+export const DEFAULT_PATHOLOGIES_CATALOG: string[] = [
+  "Diabète Type 2",
+  "Diabète Type 1",
+  "Hypertension Artérielle (HTA)",
+  "Asthme",
+  "BPCO",
+  "Cardiopathie",
+  "Dyslipidémie / Cholestérol",
+  "Hypothyroïdie",
+  "Hyperthyroïdie",
+  "Insuffisance Rénale",
+  "Arthrose / Rhumatisme",
+  "Gastrite / RGO Chronique",
+  "Anxiété / Dépression",
+  "Migraine Chronique",
+  "Suivi Grossesse",
+  "Pédiatrie / Croissance",
+];

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useMemo, useRef } from "react";
 import Link from "next/link";
 import {
   updateMedicalNotes,
@@ -14,6 +14,25 @@ import { createAppointment } from "@/actions/appointments";
 import MedicalAutocomplete from "@/components/MedicalAutocomplete";
 import PrescriptionPDF from "@/components/PrescriptionPDF";
 import ReceiptPDF from "@/components/ReceiptPDF";
+import ClinicalInvestigationsPrescription from "@/components/ClinicalInvestigationsPrescription";
+import InvestigationOrderPDF from "@/components/InvestigationOrderPDF";
+import {
+  PrescriptionTemplateItem,
+  createPrescriptionTemplate,
+  deletePrescriptionTemplate,
+} from "@/actions/prescriptionTemplates";
+import {
+  savePrescribedInvestigations,
+  PrescribedBioTest,
+  PrescribedRadioTest,
+} from "@/actions/clinicalTests";
+import { DEFAULT_PATHOLOGIES_CATALOG } from "@/lib/pathologiesCatalog";
+import { updatePatientPathologies } from "@/actions/pathologies";
+import {
+  saveClinicAdditionalActs,
+  deleteClinicAdditionalAct,
+  CustomAdditionalActItem,
+} from "@/actions/settings";
 import {
   ConsultationFieldConfig,
   CustomFieldValue,
@@ -53,6 +72,7 @@ interface PastAppointment {
 }
 
 interface ConsultationClientProps {
+  isSubstitute?: boolean;
   visitId: number;
   initialData: {
     id: number;
@@ -78,12 +98,17 @@ interface ConsultationClientProps {
     phone: string;
     gender?: string | null;
     address?: string | null;
+    city?: string | null;
+    hasCurrentMedication?: boolean | null;
+    currentMedications?: string | null;
+    medicationPrescribedBy?: string | null;
     createdAt?: string | null;
     mutuelle?: string | null;
     cin?: string | null;
     bloodGroup?: string | null;
     allergies?: string | null;
     antecedents?: string | null;
+    pathologies?: string[] | null;
     [key: string]: unknown;
   };
   hasPrescription: boolean;
@@ -91,6 +116,7 @@ interface ConsultationClientProps {
   pastVisits?: PastVisit[];
   pastAppointments?: PastAppointment[];
   settings?: any;
+  initialProtocols?: PrescriptionTemplateItem[];
 }
 
 const PAYMENT_LABELS: Record<string, string> = {
@@ -111,6 +137,7 @@ const DOCUMENT_TYPE_LABELS: Record<string, string> = {
 };
 
 export default function ConsultationClient({
+  isSubstitute = false,
   visitId,
   initialData,
   patient,
@@ -118,6 +145,7 @@ export default function ConsultationClient({
   pastVisits = [],
   pastAppointments = [],
   settings,
+  initialProtocols = [],
 }: ConsultationClientProps) {
   const router = useRouter();
   const hasHistory = pastVisits.length > 0;
@@ -133,6 +161,135 @@ export default function ConsultationClient({
   });
 
   const [medicines, setMedicines] = useState<{ name: string; instructions: string }[]>(initialMedicines);
+
+  // Protocol Presets
+  const [protocols, setProtocols] = useState<PrescriptionTemplateItem[]>(initialProtocols);
+  const [showSaveProtocolModal, setShowSaveProtocolModal] = useState(false);
+  const [protocolName, setProtocolName] = useState("");
+  const [isSavingProtocol, setIsSavingProtocol] = useState(false);
+  const [showLoadProtocolModal, setShowLoadProtocolModal] = useState(false);
+  const [saveAsProtocolOnFinish, setSaveAsProtocolOnFinish] = useState(false);
+  const [finishProtocolName, setFinishProtocolName] = useState("");
+
+  // Pathologies du patient
+  const [patientPathologies, setPatientPathologies] = useState<string[]>(
+    Array.isArray(patient.pathologies) ? (patient.pathologies as string[]) : []
+  );
+  const [newPathologyInput, setNewPathologyInput] = useState("");
+  const [showPathologyPicker, setShowPathologyPicker] = useState(false);
+
+  const availablePathologies = useMemo(() => {
+    const custom = Array.isArray(settings?.customPathologies)
+      ? (settings.customPathologies as string[])
+      : [];
+    return Array.from(new Set([...DEFAULT_PATHOLOGIES_CATALOG, ...custom]));
+  }, [settings]);
+
+  async function handleTogglePathology(pathName: string) {
+    const clean = pathName.trim();
+    if (!clean) return;
+    const exists = patientPathologies.some((p) => p.toLowerCase() === clean.toLowerCase());
+    const next = exists
+      ? patientPathologies.filter((p) => p.toLowerCase() !== clean.toLowerCase())
+      : [...patientPathologies, clean];
+    const res = await updatePatientPathologies(patient.id, next);
+    if (res.success) {
+      setPatientPathologies(next);
+      showToast(exists ? `Pathologie « ${clean} » retirée` : `Pathologie « ${clean} » ajoutée au dossier`);
+    } else if (res.error) {
+      showToast(res.error);
+    }
+  }
+
+  // Bilans Biologiques et Radiologiques
+  const [biologicalTests, setBiologicalTests] = useState<PrescribedBioTest[]>(
+    Array.isArray(initialData.biologicalTests) ? (initialData.biologicalTests as PrescribedBioTest[]) : []
+  );
+  const [radiologicalTests, setRadiologicalTests] = useState<PrescribedRadioTest[]>(
+    Array.isArray(initialData.radiologicalTests) ? (initialData.radiologicalTests as PrescribedRadioTest[]) : []
+  );
+  const investigationSnapshot = useRef<{ bio: PrescribedBioTest[]; radio: PrescribedRadioTest[] }>({ bio: biologicalTests, radio: radiologicalTests });
+  const investigationSaveChain = useRef<Promise<void>>(Promise.resolve());
+  const investigationSaveError = useRef<string | null>(null);
+
+  function persistInvestigations(bio: PrescribedBioTest[], radio: PrescribedRadioTest[]) {
+    investigationSnapshot.current = { bio, radio };
+    const pending = investigationSaveChain.current.then(async () => {
+      const snapshot = investigationSnapshot.current;
+      const result = await savePrescribedInvestigations(visitId, snapshot.bio, snapshot.radio);
+      if (!result.success) {
+        investigationSaveError.current = result.error || "Impossible d'enregistrer les examens.";
+        throw new Error(investigationSaveError.current);
+      }
+      investigationSaveError.current = null;
+    });
+    investigationSaveChain.current = pending.catch(() => {});
+    return pending;
+  }
+
+  // Ventilation Financière Multi-Actes
+  const defaultBaseFee = initialData.consultationFee
+    ? String(initialData.consultationFee)
+    : initialData.amountToPay
+    ? String(initialData.amountToPay)
+    : settings?.defaultFee
+    ? String(parseFloat(String(settings.defaultFee)))
+    : "250";
+
+  const [consultationFee, setConsultationFee] = useState<string>(defaultBaseFee);
+  const [consultationIsRefundable, setConsultationIsRefundable] = useState<boolean>(
+    initialData.consultationIsRefundable !== undefined ? Boolean(initialData.consultationIsRefundable) : true
+  );
+
+  interface ActItem {
+    id: string;
+    name: string;
+    fee: string;
+    isRefundable: boolean;
+  }
+
+  const [savedClinicActs, setSavedClinicActs] = useState<CustomAdditionalActItem[]>(
+    Array.isArray(settings?.customAdditionalActs)
+      ? (settings.customAdditionalActs as CustomAdditionalActItem[])
+      : []
+  );
+
+  const [additionalActs, setAdditionalActs] = useState<ActItem[]>(() => {
+    if (Array.isArray(initialData.additionalActs)) {
+      return (initialData.additionalActs as any[]).map((a, idx) => ({
+        id: `act_${idx}_${Date.now()}`,
+        name: a.name || "",
+        fee: String(a.fee ?? ""),
+        isRefundable: a.isRefundable !== undefined ? Boolean(a.isRefundable) : false,
+      }));
+    }
+    return [];
+  });
+
+  const [isFreeConsultation, setIsFreeConsultation] = useState<boolean>(
+    initialData.amountToPay === "0" || initialData.consultationFee === "0"
+  );
+
+  const totalAmount = useMemo(() => {
+    if (isFreeConsultation) return 0;
+    const base = parseFloat(consultationFee) || 0;
+    const acts = additionalActs.reduce((acc, curr) => acc + (parseFloat(curr.fee) || 0), 0);
+    return Math.max(0, base + acts);
+  }, [isFreeConsultation, consultationFee, additionalActs]);
+
+  const refundableTotal = useMemo(() => {
+    if (isFreeConsultation) return 0;
+    let sum = consultationIsRefundable ? (parseFloat(consultationFee) || 0) : 0;
+    additionalActs.forEach((a) => {
+      if (a.isRefundable) sum += (parseFloat(a.fee) || 0);
+    });
+    return sum;
+  }, [isFreeConsultation, consultationFee, consultationIsRefundable, additionalActs]);
+
+  const nonRefundableTotal = useMemo(() => {
+    if (isFreeConsultation) return 0;
+    return Math.max(0, totalAmount - refundableTotal);
+  }, [isFreeConsultation, totalAmount, refundableTotal]);
 
   // Documents & Bilans attachés
   const [documents, setDocuments] = useState<ClinicalDocument[]>(
@@ -173,20 +330,18 @@ export default function ConsultationClient({
     return map;
   });
 
-  const [amount, setAmount] = useState<string>(
-    initialData.amountToPay
-      ? String(initialData.amountToPay)
-      : settings?.defaultFee
-      ? String(parseFloat(String(settings.defaultFee)))
-      : "250"
+  const [paymentMethod, setPaymentMethod] = useState<string>(
+    initialData.paymentMethod ? String(initialData.paymentMethod) : "cash"
   );
-  const [paymentMethod, setPaymentMethod] = useState<string>("cash");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isFinishing, setIsFinishing] = useState(false);
   const [isSavingDossier, setIsSavingDossier] = useState(false);
-  const [printDoc, setPrintDoc] = useState<"prescription" | "receipt" | null>(null);
+  const [printDoc, setPrintDoc] = useState<"prescription" | "receipt" | "bio_order" | "radio_order" | null>(null);
 
-  function triggerPrint(docType: "prescription" | "receipt", afterCallback?: () => void) {
+  function triggerPrint(
+    docType: "prescription" | "receipt" | "bio_order" | "radio_order",
+    afterCallback?: () => void
+  ) {
     setPrintDoc(docType);
     const cleanup = () => {
       setPrintDoc(null);
@@ -251,37 +406,61 @@ export default function ConsultationClient({
     return null;
   };
 
+  async function saveDossierSilently() {
+    const formData = new FormData();
+    const customSnapshot: CustomFieldValue[] = [];
+
+    for (const field of consultationFields) {
+      const val = (
+        fieldValues[field.id] ??
+        (field.systemKey ? fieldValues[field.systemKey] : "") ??
+        ""
+      ).trim();
+      if (field.systemKey) {
+        formData.set(field.systemKey, val);
+      } else if (val !== "") {
+        customSnapshot.push({
+          id: field.id,
+          label: field.label,
+          value: val,
+          unit: field.unit,
+          type: field.type,
+          section: field.section,
+        });
+      }
+    }
+
+    formData.set("customData", JSON.stringify(customSnapshot));
+    const result = await updateMedicalNotes(visitId, formData);
+    if (!result.success) throw new Error(result.error || "Impossible d'enregistrer l'examen clinique.");
+  }
+
+  async function switchTab(nextTab: "dossier" | "ordonnance" | "cloture" | "history") {
+    if (nextTab === activeTab) return;
+    try {
+      if (activeTab === "dossier") {
+        await saveDossierSilently();
+      } else if (activeTab === "ordonnance") {
+        const validMeds = medicines.filter((m) => m.name.trim().length > 0);
+        const result = await savePrescription(visitId, validMeds);
+        if (!result.success) throw new Error(result.error || "Impossible d'enregistrer l'ordonnance.");
+      }
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Enregistrement impossible.");
+      return;
+    }
+    setActiveTab(nextTab);
+  }
+
   async function handleSaveDossier(e?: React.FormEvent<HTMLFormElement>) {
     if (e) e.preventDefault();
     setIsSavingDossier(true);
     try {
-      const formData = new FormData();
-      const customSnapshot: CustomFieldValue[] = [];
-
-      for (const field of consultationFields) {
-        const val = (
-          fieldValues[field.id] ??
-          (field.systemKey ? fieldValues[field.systemKey] : "") ??
-          ""
-        ).trim();
-        if (field.systemKey) {
-          formData.set(field.systemKey, val);
-        } else if (val !== "") {
-          customSnapshot.push({
-            id: field.id,
-            label: field.label,
-            value: val,
-            unit: field.unit,
-            type: field.type,
-            section: field.section,
-          });
-        }
-      }
-
-      formData.set("customData", JSON.stringify(customSnapshot));
-      await updateMedicalNotes(visitId, formData);
+      await saveDossierSilently();
       showToast("Examen clinique enregistré");
       setActiveTab("ordonnance");
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Enregistrement impossible.");
     } finally {
       setIsSavingDossier(false);
     }
@@ -306,8 +485,19 @@ export default function ConsultationClient({
 
   async function handleSavePrescription(mode: "none" | "print" | "pdf" = "none") {
     const validMeds = medicines.filter((m) => m.name.trim().length > 0);
-    if (validMeds.length > 0) {
-      await savePrescription(visitId, validMeds);
+    const result = await savePrescription(visitId, validMeds);
+    if (!result.success) {
+      alert(result.error || "Impossible d'enregistrer l'ordonnance.");
+      return;
+    }
+
+    const hasOtherPrintContent =
+      Boolean(fieldValues.diagnosis?.trim()) ||
+      Boolean(fieldValues.notes?.trim()) ||
+      biologicalTests.length > 0 ||
+      radiologicalTests.length > 0;
+
+    if (validMeds.length > 0 || (mode === "print" && hasOtherPrintContent)) {
       if (mode === "print") {
         showToast("Préparation de l'impression...");
         triggerPrint("prescription", () => setActiveTab("cloture"));
@@ -398,26 +588,153 @@ export default function ConsultationClient({
     }
   };
 
+  async function handleSaveProtocol() {
+    const trimmed = protocolName.trim();
+    if (!trimmed) {
+      alert("Veuillez indiquer un titre pour ce protocole.");
+      return;
+    }
+    setIsSavingProtocol(true);
+    try {
+      const validMeds = medicines.filter((m) => m.name.trim().length > 0);
+      const res = await createPrescriptionTemplate({
+        name: trimmed,
+        disease: fieldValues.disease || null,
+        diagnosis: fieldValues.diagnosis || null,
+        medicines: validMeds,
+        biologicalTests: biologicalTests.length > 0 ? biologicalTests : null,
+        radiologicalTests: radiologicalTests.length > 0 ? radiologicalTests : null,
+        notes: fieldValues.notes || null,
+      });
+
+      if (res.success && res.id) {
+        showToast("Protocole type enregistré avec succès");
+        setProtocols((prev) => [
+          {
+            id: res.id!,
+            name: trimmed,
+            disease: fieldValues.disease || null,
+            diagnosis: fieldValues.diagnosis || null,
+            medicines: validMeds,
+            biologicalTests,
+            radiologicalTests,
+            notes: fieldValues.notes || null,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+        setShowSaveProtocolModal(false);
+        setProtocolName("");
+      } else {
+        alert(res.error || "Erreur lors de l'enregistrement du protocole.");
+      }
+    } finally {
+      setIsSavingProtocol(false);
+    }
+  }
+
+  async function handleApplyProtocol(proto: PrescriptionTemplateItem) {
+    if (proto.medicines && proto.medicines.length > 0) {
+      setMedicines(proto.medicines.map((m) => ({ name: m.name, instructions: m.instructions })));
+    }
+    if (proto.disease && !fieldValues.disease) {
+      setFieldValue("disease", proto.disease);
+    }
+    if (proto.diagnosis && !fieldValues.diagnosis) {
+      setFieldValue("diagnosis", proto.diagnosis);
+    }
+    if (proto.notes && !fieldValues.notes) {
+      setFieldValue("notes", proto.notes);
+    }
+    const nextBio = Array.isArray(proto.biologicalTests) && proto.biologicalTests.length > 0 ? proto.biologicalTests : biologicalTests;
+    const nextRadio = Array.isArray(proto.radiologicalTests) && proto.radiologicalTests.length > 0 ? proto.radiologicalTests : radiologicalTests;
+    if (nextBio !== biologicalTests || nextRadio !== radiologicalTests) {
+      try {
+        await persistInvestigations(nextBio as PrescribedBioTest[], nextRadio as PrescribedRadioTest[]);
+      } catch (error) {
+        alert(error instanceof Error ? error.message : "Impossible d'enregistrer les examens du protocole.");
+        return;
+      }
+      setBiologicalTests(nextBio as any);
+      setRadiologicalTests(nextRadio as any);
+    }
+    setShowLoadProtocolModal(false);
+    showToast(`Protocole « ${proto.name} » appliqué`);
+  }
+
   async function handleFinish(e?: React.FormEvent<HTMLFormElement>) {
     if (e) e.preventDefault();
     setIsFinishing(true);
     try {
-      const parsedAmount =
-        amount.trim() !== "" && !isNaN(Number(amount)) && Number(amount) >= 0
-          ? Number(amount)
-          : null;
+      await investigationSaveChain.current;
+      if (investigationSaveError.current) throw new Error(investigationSaveError.current);
+      const parsedAmount = isFreeConsultation ? 0 : totalAmount;
 
       const formEl = document.getElementById("consultation-finish-form") as HTMLFormElement | null;
-      if (formEl) {
-        const formData = new FormData(formEl);
-        const nextDate = formData.get("nextAppointment") as string;
-        const nextTime = ((formData.get("nextAppointmentTime") as string) || "09:30").trim();
-        if (nextDate) {
-          await createAppointment(patient.id, nextDate, nextTime, "Consultation de contrôle");
+      const formData = formEl ? new FormData(formEl) : null;
+      const nextDate = (formData?.get("nextAppointment") as string | null) || "";
+      const nextTime = ((formData?.get("nextAppointmentTime") as string | null) || "09:30").trim();
+
+      const validActs = isFreeConsultation
+        ? []
+        : additionalActs
+            .filter((a) => a.name.trim().length > 0)
+            .map((a) => ({
+              name: a.name.trim(),
+              fee: parseFloat(a.fee) || 0,
+              isRefundable: Boolean(a.isRefundable),
+            }));
+
+      const result = await finishConsultation(
+        visitId,
+        parsedAmount,
+        isFreeConsultation ? "free" : paymentMethod,
+        {
+          consultationFee: isFreeConsultation ? 0 : parseFloat(consultationFee) || 0,
+          consultationIsRefundable,
+          additionalActs: validActs,
+        }
+      );
+      if (!result.success) throw new Error(result.error || "Impossible de clôturer la consultation.");
+
+      const warnings: string[] = [];
+      if (nextDate) {
+        try {
+          const appointment = await createAppointment(patient.id, nextDate, nextTime, "Consultation de contrôle");
+          if (!appointment.success) warnings.push(appointment.error || "Le prochain rendez-vous n'a pas été créé.");
+        } catch {
+          warnings.push("Le prochain rendez-vous n'a pas été créé.");
         }
       }
-
-      await finishConsultation(visitId, parsedAmount, paymentMethod);
+      if (saveAsProtocolOnFinish) {
+        try {
+          const pName = finishProtocolName.trim() || (fieldValues.disease || "").trim() ||
+            `Protocole du ${new Date().toLocaleDateString("fr-FR")}`;
+          const protocol = await createPrescriptionTemplate({
+            name: pName,
+            disease: fieldValues.disease || null,
+            diagnosis: fieldValues.diagnosis || null,
+            medicines: medicines.filter((m) => m.name.trim().length > 0),
+            biologicalTests: biologicalTests.length > 0 ? biologicalTests : null,
+            radiologicalTests: radiologicalTests.length > 0 ? radiologicalTests : null,
+            notes: fieldValues.notes || null,
+          });
+          if (!protocol.success) warnings.push(protocol.error || "Le protocole type n'a pas été enregistré.");
+        } catch {
+          warnings.push("Le protocole type n'a pas été enregistré.");
+        }
+      }
+      if (validActs.length > 0 && !isSubstitute) {
+        try {
+          const acts = await saveClinicAdditionalActs(validActs.map((act) => ({
+            name: act.name, fee: String(act.fee), isRefundable: act.isRefundable,
+          })));
+          if (!acts.success) warnings.push("Les actes complémentaires n'ont pas été mémorisés dans le catalogue.");
+        } catch {
+          warnings.push("Les actes complémentaires n'ont pas été mémorisés dans le catalogue.");
+        }
+      }
+      if (warnings.length) alert(`Consultation clôturée, mais :\n${warnings.join("\n")}`);
       router.push("/dashboard/history");
       router.refresh();
     } catch (err: unknown) {
@@ -469,7 +786,7 @@ export default function ConsultationClient({
   const vitalsFields = consultationFields.filter((f) => f.section === "vitals");
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/90 shadow-[0_1px_3px_rgba(16,24,40,0.06)] overflow-hidden relative">
+    <div className="bg-white rounded-2xl border border-slate-200/90 shadow-[0_1px_3px_rgba(16,24,40,0.06)] relative">
       {/* Toast discret de confirmation (positionné en bas au centre pour ne jamais masquer l'en-tête ni les boutons) */}
       <AnimatePresence>
         {toastMessage && (
@@ -518,6 +835,16 @@ export default function ConsultationClient({
               )}
 
               {/* Alertes médicales critiques visibles dès l'en-tête */}
+              {patient.hasCurrentMedication && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold"
+                  title={`Traitements en cours : ${patient.currentMedications || "Non détaillé"}${patient.medicationPrescribedBy ? ` (Prescrit par : ${patient.medicationPrescribedBy})` : ""}`}
+                >
+                  <span className="material-symbols-outlined text-[13px] text-amber-700">medication</span>
+                  <span className="truncate max-w-[180px]">Sous traitement</span>
+                </span>
+              )}
+
               {patient.allergies && (
                 <span
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold"
@@ -548,6 +875,12 @@ export default function ConsultationClient({
               <span className="whitespace-nowrap tabular-nums font-medium text-slate-700">
                 Tél. {patient.phone}
               </span>
+              {patient.city && (
+                <>
+                  <span>•</span>
+                  <span className="font-medium text-slate-700">{patient.city}</span>
+                </>
+              )}
               {patient.bloodGroup && (
                 <>
                   <span>•</span>
@@ -588,7 +921,7 @@ export default function ConsultationClient({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => switchTab(tab.id)}
                 className={`flex items-center gap-2 py-2.5 px-3.5 text-xs font-bold border-b-2 transition cursor-pointer whitespace-nowrap ${
                   isActive
                     ? "border-slate-900 text-slate-900 bg-white shadow-2xs rounded-t-lg"
@@ -681,10 +1014,10 @@ export default function ConsultationClient({
             </div>
           )}
 
-          {/* Espace Clinique Ergonomique en 2 Colonnes (tout tient sur l'écran sans scroller !) */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-            {/* Colonne Gauche : Motif & Diagnostic */}
-            <div className="space-y-3">
+          {/* Espace Clinique Équilibré en 2 Colonnes */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Colonne Gauche (6 cols) : Motif, Diagnostic, Consignes & Terrain Patient */}
+            <div className="lg:col-span-6 space-y-3.5">
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1 flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-[15px] text-slate-500">
@@ -709,35 +1042,88 @@ export default function ConsultationClient({
                   <span>Diagnostic & Examen Clinique</span>
                 </label>
                 <textarea
-                  rows={4}
+                  rows={5}
                   value={fieldValues.diagnosis || ""}
                   onChange={(e) => setFieldValue("diagnosis", e.target.value)}
                   placeholder="Observations cliniques, auscultation, palpation, conclusions..."
                   className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs resize-y leading-relaxed"
                 />
               </div>
-            </div>
 
-            {/* Colonne Droite : Notes confidentielles + Repères Terrain */}
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1 flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[15px] text-slate-500">
-                    lock
-                  </span>
-                  <span>Notes Personnelles & Recommandations (Confidentiel)</span>
+              <div className="p-3 rounded-xl bg-slate-50/90 border border-slate-200/80">
+                <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-[14px] text-slate-500">assignment</span>
+                  <span>Instructions &amp; Conseils au patient à suivre</span>
                 </label>
                 <textarea
-                  rows={4}
+                  rows={2}
                   value={fieldValues.notes || ""}
                   onChange={(e) => setFieldValue("notes", e.target.value)}
-                  placeholder="Notes de suivi interne, bilans prescrits, consignes..."
-                  className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs resize-y leading-relaxed"
+                  placeholder="Ex: Repos 48h, bien s'hydrater, régime adapté, contrôle dans 7 jours..."
+                  className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs resize-y"
                 />
               </div>
 
+              {/* Champs cliniques personnalisés configurés dans Paramètres */}
+              {consultationFields.filter((f) => f.section === "clinical" && !f.systemKey).length > 0 && (
+                <div className="p-3 rounded-xl bg-white border border-slate-200/80 space-y-2.5">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Champs cliniques personnalisés
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {consultationFields
+                      .filter((f) => f.section === "clinical" && !f.systemKey)
+                      .map((field) => (
+                        <div key={field.id} className={field.type === "textarea" ? "sm:col-span-2" : ""}>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            {field.label} {field.unit ? `(${field.unit})` : ""}
+                          </label>
+                          {field.type === "textarea" ? (
+                            <textarea
+                              rows={2}
+                              value={fieldValues[field.id] || ""}
+                              onChange={(e) => setFieldValue(field.id, e.target.value)}
+                              placeholder={field.placeholder || ""}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                            />
+                          ) : field.type === "select" ? (
+                            <select
+                              value={fieldValues[field.id] || ""}
+                              onChange={(e) => setFieldValue(field.id, e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                            >
+                              <option value="">Sélectionner...</option>
+                              {(field.options || []).map((opt) => (
+                                <option key={opt} value={opt}>{opt}</option>
+                              ))}
+                            </select>
+                          ) : field.type === "checkbox" ? (
+                            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={fieldValues[field.id] === "Oui"}
+                                onChange={(e) => setFieldValue(field.id, e.target.checked ? "Oui" : "")}
+                                className="w-4 h-4 rounded border-slate-300 text-slate-900"
+                              />
+                              <span>Oui</span>
+                            </label>
+                          ) : (
+                            <input
+                              type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"}
+                              value={fieldValues[field.id] || ""}
+                              onChange={(e) => setFieldValue(field.id, e.target.value)}
+                              placeholder={field.placeholder || ""}
+                              className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                            />
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
               {/* Repères Terrain sous les yeux du médecin */}
-              <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs space-y-1">
+              <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs space-y-2.5">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
                   Repères terrain patient
                 </span>
@@ -760,7 +1146,149 @@ export default function ConsultationClient({
                     </strong>
                   </span>
                 </div>
+
+                {patient.hasCurrentMedication && (
+                  <div className="mt-2 pt-2 border-t border-amber-200/70 bg-amber-50/80 -mx-3.5 p-3 border-amber-200">
+                    <div className="flex items-start gap-2 text-amber-900">
+                      <span className="material-symbols-outlined text-amber-700 text-base shrink-0 mt-0.5">medication</span>
+                      <div>
+                        <p className="font-bold text-[11px] uppercase tracking-wider text-amber-800">
+                          Traitements en cours :
+                        </p>
+                        <p className="font-semibold text-xs text-slate-900 mt-0.5">
+                          {patient.currentMedications || "Non détaillé"}
+                        </p>
+                        {patient.medicationPrescribedBy && (
+                          <p className="text-[11px] text-amber-800 mt-0.5">
+                            Prescrit par : <span className="font-medium">{patient.medicationPrescribedBy}</span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Classement par Pathologies (Permanent dossier patient) */}
+                <div className="pt-2 border-t border-slate-200/70 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[13px] text-indigo-600">category</span>
+                      <span>Pathologies classées ({patientPathologies.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowPathologyPicker((prev) => !prev)}
+                      className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer flex items-center gap-0.5"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">
+                        {showPathologyPicker ? "expand_less" : "add_circle"}
+                      </span>
+                      <span>{showPathologyPicker ? "Fermer" : "Classer"}</span>
+                    </button>
+                  </div>
+
+                  {patientPathologies.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {patientPathologies.map((p) => (
+                        <span
+                          key={p}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold"
+                        >
+                          <span>{p}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePathology(p)}
+                            className="text-indigo-400 hover:text-rose-600 cursor-pointer"
+                            title="Retirer"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {showPathologyPicker && (
+                    <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={newPathologyInput}
+                          onChange={(e) => setNewPathologyInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (newPathologyInput.trim()) {
+                                handleTogglePathology(newPathologyInput.trim());
+                                setNewPathologyInput("");
+                              }
+                            }
+                          }}
+                          placeholder="Nouvelle pathologie (ex: Thyroïdite)..."
+                          className="flex-1 px-2.5 py-1 text-[11px] rounded-lg border border-slate-200 focus:outline-none focus:border-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (newPathologyInput.trim()) {
+                              handleTogglePathology(newPathologyInput.trim());
+                              setNewPathologyInput("");
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold hover:bg-indigo-700 cursor-pointer"
+                        >
+                          Ajouter
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                        {availablePathologies.map((cat) => {
+                          const active = patientPathologies.some((p) => p.toLowerCase() === cat.toLowerCase());
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => handleTogglePathology(cat)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition cursor-pointer ${
+                                active
+                                  ? "bg-indigo-600 text-white border-indigo-600"
+                                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                              }`}
+                            >
+                              {active ? "✓ " : "+ "}
+                              {cat}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
+            </div>
+
+            {/* Colonne Droite (6 cols) : Bilans Biologiques & Radiologiques + Pièces Jointes */}
+            <div className="lg:col-span-6 space-y-3.5">
+              <ClinicalInvestigationsPrescription
+                initialBioTests={biologicalTests}
+                initialRadioTests={radiologicalTests}
+                onBioChange={(tests) => {
+                  setBiologicalTests(tests);
+                  void persistInvestigations(tests, investigationSnapshot.current.radio)
+                    .catch((error) => alert(error instanceof Error ? error.message : "Enregistrement des examens impossible."));
+                }}
+                onRadioChange={(tests) => {
+                  setRadiologicalTests(tests);
+                  void persistInvestigations(investigationSnapshot.current.bio, tests)
+                    .catch((error) => alert(error instanceof Error ? error.message : "Enregistrement des examens impossible."));
+                }}
+                onPrintOrder={(type) => {
+                  if (type === "biological") {
+                    triggerPrint("bio_order");
+                  } else {
+                    triggerPrint("radio_order");
+                  }
+                }}
+              />
 
               {/* Repères Bilans & Documents numérisés pour ce patient */}
               <div className="p-3 rounded-xl bg-violet-50/50 border border-violet-200/80 text-xs space-y-2">
@@ -860,7 +1388,7 @@ export default function ConsultationClient({
 
           {/* Barre d'outils Ordonnance (Ajout + Impression + PDF) */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={addMedicine}
@@ -868,6 +1396,30 @@ export default function ConsultationClient({
               >
                 <span className="material-symbols-outlined text-[16px]">add</span>
                 <span>Ajouter un médicament</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowLoadProtocolModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200/90 text-xs font-bold transition cursor-pointer shadow-2xs"
+                title="Charger un protocole d'ordonnance prédéfini"
+              >
+                <span className="material-symbols-outlined text-[16px] text-indigo-700">bookmark</span>
+                <span>Protocoles types ({protocols.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setProtocolName(fieldValues.disease || "");
+                  setShowSaveProtocolModal(true);
+                }}
+                disabled={medicines.filter((m) => m.name.trim().length > 0).length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-bold transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Enregistrer cette ordonnance comme protocole type réutilisable"
+              >
+                <span className="material-symbols-outlined text-[16px] text-slate-600">bookmark_add</span>
+                <span>Enregistrer protocole</span>
               </button>
 
               {settings?.prescriptionTemplateUrl && (
@@ -1044,29 +1596,39 @@ export default function ConsultationClient({
           onSubmit={handleFinish}
           className="p-4 sm:p-6 max-w-xl mx-auto space-y-5"
         >
-          <div className="pb-3 border-b border-slate-200/80">
-            <h2 className="text-sm font-bold text-slate-900">Honoraires & Clôture de la visite</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Le montant sera transmis automatiquement à l'accueil pour encaissement par l'assistante.
-            </p>
+          <div className="pb-3 border-b border-slate-200/80 space-y-2.5">
+            {initialData.status === "finished" && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
+                <span className="material-symbols-outlined text-[18px] text-amber-700 shrink-0">edit_note</span>
+                <span>
+                  <strong>Consultation déjà clôturée (Mode édition) :</strong> vous pouvez mettre à jour les informations sans réinitialiser un règlement déjà encaissé.
+                </span>
+              </div>
+            )}
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Honoraires & Clôture de la visite</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Le montant sera transmis automatiquement à l'accueil pour encaissement par l'assistante.
+              </p>
+            </div>
           </div>
 
           <div className="space-y-4">
             {/* Option directe : Consultation gratuite / Contrôle (0 DH) */}
             <div className={`p-3.5 rounded-2xl border transition-all ${
-              amount.trim() === "0" || paymentMethod === "free"
+              isFreeConsultation
                 ? "bg-emerald-50/80 border-emerald-300 shadow-2xs"
                 : "bg-slate-50/80 border-slate-200/90"
             }`}>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-sm shrink-0 shadow-2xs transition ${
-                    amount.trim() === "0" || paymentMethod === "free"
+                    isFreeConsultation
                       ? "bg-emerald-600 text-white"
                       : "bg-white border border-slate-200 text-slate-500"
                   }`}>
                     <span className="material-symbols-outlined text-[20px]">
-                      {amount.trim() === "0" || paymentMethod === "free" ? "task_alt" : "money_off"}
+                      {isFreeConsultation ? "task_alt" : "money_off"}
                     </span>
                   </div>
                   <div>
@@ -1082,104 +1644,316 @@ export default function ConsultationClient({
                 <button
                   type="button"
                   onClick={() => {
-                    if (amount.trim() === "0" || paymentMethod === "free") {
-                      const def = settings?.defaultFee ? String(Number(settings.defaultFee)) : "250";
-                      setAmount(def);
+                    if (isFreeConsultation) {
+                      setIsFreeConsultation(false);
                       setPaymentMethod("cash");
                     } else {
-                      setAmount("0");
+                      setIsFreeConsultation(true);
                       setPaymentMethod("free");
                     }
                   }}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 border whitespace-nowrap shadow-2xs ${
-                    amount.trim() === "0" || paymentMethod === "free"
+                    isFreeConsultation
                       ? "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700"
                       : "bg-white hover:bg-slate-100 text-slate-700 border-slate-300"
                   }`}
                 >
-                  {amount.trim() === "0" || paymentMethod === "free"
+                  {isFreeConsultation
                     ? "✓ Gratuité appliquée (0 DH)"
                     : "Appliquer 0 DH (Gratuit)"}
                 </button>
               </div>
             </div>
 
-            {/* Montant des honoraires avec raccourcis rapides en 1 clic */}
-            <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                Montant des honoraires (DH)
-              </label>
-              <div className="relative">
-                <input
-                  type="number"
-                  name="amount"
-                  value={amount}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setAmount(val);
-                    if (val === "0") setPaymentMethod("free");
-                    else if (paymentMethod === "free") setPaymentMethod("cash");
-                  }}
-                  autoComplete="off"
-                  placeholder="250"
-                  step="10"
-                  className="w-full pr-14 pl-4 py-2.5 text-xl font-bold text-slate-900 bg-white border border-slate-200 rounded-xl focus:border-slate-900 focus:outline-none tabular-nums shadow-2xs"
-                />
-                <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                  DH
-                </span>
-              </div>
+            {!isFreeConsultation && (
+              <>
+                {/* LIGNE 1 : Consultation médicale de base */}
+                <div className="p-4 rounded-2xl bg-white border border-slate-200/90 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[16px] text-slate-600">stethoscope</span>
+                      <span>Consultation médicale de base</span>
+                    </span>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setConsultationIsRefundable(true)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                          consultationIsRefundable
+                            ? "bg-emerald-600 text-white shadow-2xs"
+                            : "text-slate-500 hover:text-slate-800"
+                        }`}
+                      >
+                        Remboursable
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConsultationIsRefundable(false)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                          !consultationIsRefundable
+                            ? "bg-slate-900 text-white shadow-2xs"
+                            : "text-slate-500 hover:text-slate-800"
+                        }`}
+                      >
+                        Non remb.
+                      </button>
+                    </div>
+                  </div>
 
-              {/* Raccourcis montants en 1 clic */}
-              <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                <span className="text-[11px] text-slate-400 mr-1">Tarifs usuels :</span>
-                {[
-                  { label: "0 DH (Gratuit)", val: "0", free: true },
-                  { label: "150 DH", val: "150", free: false },
-                  { label: "200 DH", val: "200", free: false },
-                  { label: "250 DH", val: "250", free: false },
-                  { label: "300 DH", val: "300", free: false },
-                  { label: "400 DH", val: "400", free: false },
-                ].map((preset) => (
-                  <button
-                    key={preset.val}
-                    type="button"
-                    onClick={() => {
-                      setAmount(preset.val);
-                      if (preset.free) setPaymentMethod("free");
-                      else if (paymentMethod === "free") setPaymentMethod("cash");
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      amount === preset.val
-                        ? "bg-slate-900 text-white"
-                        : "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      value={consultationFee}
+                      onChange={(e) => setConsultationFee(e.target.value)}
+                      placeholder="250"
+                      step="10"
+                      className="w-full pr-14 pl-3.5 py-2 text-base font-bold text-slate-900 bg-white border border-slate-200 rounded-xl focus:border-slate-900 focus:outline-none tabular-nums shadow-2xs"
+                    />
+                    <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                      DH
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[10px] text-slate-400 font-semibold mr-1">Tarifs usuels :</span>
+                    {["150", "200", "250", "300", "400"].map((fee) => (
+                      <button
+                        key={fee}
+                        type="button"
+                        onClick={() => setConsultationFee(fee)}
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                          consultationFee === fee
+                            ? "bg-slate-900 text-white"
+                            : "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {fee} DH
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* LIGNE 2 : Actes complémentaires (Échographie, ECG, Pansement...) */}
+                <div className="p-4 rounded-2xl bg-white border border-slate-200/90 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px] text-indigo-600">add_task</span>
+                        <span>Actes complémentaires & Explorations</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Échographies, ECG, infiltrations, pansements ou soins techniques
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newAct: ActItem = {
+                          id: `act_${Date.now()}`,
+                          name: "",
+                          fee: "150",
+                          isRefundable: false,
+                        };
+                        setAdditionalActs([...additionalActs, newAct]);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-bold text-xs transition cursor-pointer border border-indigo-200"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">add</span>
+                      <span>Ajouter un acte</span>
+                    </button>
+                  </div>
+
+                  {/* Actes enregistrés pour ce cabinet uniquement */}
+                  {savedClinicActs.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="text-[10px] text-slate-400 font-semibold mr-1">Mes actes mémorisés :</span>
+                      {savedClinicActs.map((item) => (
+                        <div
+                          key={item.name}
+                          className="inline-flex items-center rounded-lg bg-slate-50 border border-slate-200 overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const newAct: ActItem = {
+                                id: `act_${Date.now()}_${Math.random()}`,
+                                name: item.name,
+                                fee: item.fee,
+                                isRefundable: Boolean(item.isRefundable),
+                              };
+                              setAdditionalActs([...additionalActs, newAct]);
+                            }}
+                            className="px-2 py-0.5 hover:bg-slate-100 text-slate-700 text-[11px] font-medium transition cursor-pointer"
+                          >
+                            + {item.name} ({item.fee} DH · {item.isRefundable ? "Remb." : "Non remb."})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteClinicAdditionalAct(item.name);
+                              setSavedClinicActs((prev) =>
+                                prev.filter((a) => a.name.toLowerCase() !== item.name.toLowerCase())
+                              );
+                            }}
+                            className="px-1.5 py-0.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 text-[11px] cursor-pointer border-l border-slate-200"
+                            title="Retirer de mes actes mémorisés"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-400 italic">
+                      Ajoutez un acte ci-dessus : il sera mémorisé automatiquement uniquement pour votre cabinet.
+                    </p>
+                  )}
+
+                  {/* Liste des actes complémentaires ajoutés */}
+                  {additionalActs.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      {additionalActs.map((act, index) => (
+                        <div
+                          key={act.id}
+                          className="p-2.5 rounded-xl bg-slate-50/80 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={act.name}
+                            onChange={(e) => {
+                              const copy = [...additionalActs];
+                              copy[index].name = e.target.value;
+                              setAdditionalActs(copy);
+                            }}
+                            placeholder="Nom de l'acte (ex: Échographie...)"
+                            className="flex-1 px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                          />
+
+                          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                            <div className="relative w-24">
+                              <input
+                                type="number"
+                                value={act.fee}
+                                onChange={(e) => {
+                                  const copy = [...additionalActs];
+                                  copy[index].fee = e.target.value;
+                                  setAdditionalActs(copy);
+                                }}
+                                placeholder="0"
+                                step="10"
+                                className="w-full pr-7 pl-2.5 py-1.5 text-xs font-bold bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900 tabular-nums"
+                              />
+                              <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
+                                DH
+                              </span>
+                            </div>
+
+                            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const copy = [...additionalActs];
+                                  copy[index].isRefundable = true;
+                                  setAdditionalActs(copy);
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold transition cursor-pointer ${
+                                  act.isRefundable
+                                    ? "bg-emerald-600 text-white shadow-2xs"
+                                    : "text-slate-500 hover:text-slate-800"
+                                }`}
+                              >
+                                Remboursable
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const copy = [...additionalActs];
+                                  copy[index].isRefundable = false;
+                                  setAdditionalActs(copy);
+                                }}
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold transition cursor-pointer ${
+                                  !act.isRefundable
+                                    ? "bg-slate-900 text-white shadow-2xs"
+                                    : "text-slate-500 hover:text-slate-800"
+                                }`}
+                              >
+                                Non remb.
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAdditionalActs(additionalActs.filter((_, idx) => idx !== index));
+                              }}
+                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
+                              title="Supprimer cet acte"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">close</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* TOTAL CONSOLIDÉ & INFORMATION CONFIDENTIALITÉ ACCUEIL */}
+                <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-slate-800 text-white shadow-md space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Montant Global Transmis à l'Accueil
+                      </span>
+                      <p className="text-2xl font-black tabular-nums tracking-tight text-white mt-0.5">
+                        {totalAmount} <span className="text-sm font-semibold text-slate-300">DH</span>
+                      </p>
+                    </div>
+
+                    <div className="text-right text-xs space-y-1">
+                      <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-semibold text-[11px]">
+                        <span>Part Remboursable :</span>
+                        <strong className="text-white">{refundableTotal} DH</strong>
+                      </div>
+                      {nonRefundableTotal > 0 && (
+                        <div className="block text-[11px] text-slate-400">
+                          Non remboursable : <strong className="text-slate-200">{nonRefundableTotal} DH</strong>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-700/80 flex items-center gap-2 text-[11px] text-slate-300">
+                    <span className="material-symbols-outlined text-[14px] text-emerald-400 shrink-0">verified_user</span>
+                    <span>
+                      L'assistante recevra uniquement le total de <strong>{totalAmount} DH</strong> à encaisser. Le détail médical reste strictement confidentiel.
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* Mode de règlement prévu */}
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1.5">
                 Mode de règlement prévu
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {[
                   { id: "cash", label: "Espèces", icon: "payments" },
-                  { id: "card", label: "Carte bancaire", icon: "credit_card" },
+                  { id: "card", label: "Carte", icon: "credit_card" },
                   { id: "check", label: "Chèque", icon: "fact_check" },
-                  { id: "free", label: "Gratuit / Contrôle", icon: "money_off" },
+                  { id: "insurance", label: "Mutuelle", icon: "health_and_safety" },
+                  { id: "free", label: "Gratuit", icon: "money_off" },
                 ].map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => {
                       setPaymentMethod(m.id);
-                      if (m.id === "free") setAmount("0");
-                      else if (amount === "0") setAmount(settings?.defaultFee ? String(Number(settings.defaultFee)) : "250");
+                      if (m.id === "free") setIsFreeConsultation(true);
+                      else setIsFreeConsultation(false);
                     }}
                     className={`py-2 px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                       paymentMethod === m.id
@@ -1213,6 +1987,52 @@ export default function ConsultationClient({
                 />
               </div>
             </div>
+
+            {/* Option à la clôture : Mémoriser cette consultation comme protocole prédéfini */}
+            <div className={`p-3.5 rounded-2xl border transition-all ${
+              saveAsProtocolOnFinish
+                ? "bg-indigo-50/80 border-indigo-300 shadow-2xs"
+                : "bg-slate-50/80 border-slate-200/90"
+            }`}>
+              <label className="flex items-start gap-3 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={saveAsProtocolOnFinish}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSaveAsProtocolOnFinish(checked);
+                    if (checked && !finishProtocolName.trim()) {
+                      setFinishProtocolName((fieldValues.disease || "").trim());
+                    }
+                  }}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-indigo-700 focus:ring-0 cursor-pointer"
+                />
+                <div className="flex-1 min-w-0">
+                  <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[16px] text-indigo-700">bookmark_add</span>
+                    <span>Enregistrer cette consultation comme protocole prédéfini</span>
+                  </span>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Mémorise l'ordonnance, l'explication clinique (diagnostic), les consignes et les bilans pour vos prochains patients.
+                  </p>
+                </div>
+              </label>
+
+              {saveAsProtocolOnFinish && (
+                <div className="mt-3 pl-7">
+                  <label className="block text-[11px] font-bold text-indigo-950 mb-1">
+                    Nom du protocole prédéfini *
+                  </label>
+                  <input
+                    type="text"
+                    value={finishProtocolName}
+                    onChange={(e) => setFinishProtocolName(e.target.value)}
+                    placeholder="Ex: Angine bactérienne adulte, Lombalgie aiguë..."
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white rounded-xl border border-indigo-200 text-slate-900 focus:outline-none focus:border-indigo-700"
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row gap-2.5">
@@ -1238,18 +2058,18 @@ export default function ConsultationClient({
               type="submit"
               disabled={isFinishing}
               className={`flex-1 px-5 py-2.5 rounded-xl font-bold text-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-xs ${
-                amount.trim() === "0" || paymentMethod === "free"
+                isFreeConsultation || paymentMethod === "free"
                   ? "bg-slate-900 hover:bg-slate-800 text-white"
                   : "bg-emerald-700 hover:bg-emerald-800 text-white"
               }`}
             >
               <span className="material-symbols-outlined text-[16px]">
-                {amount.trim() === "0" || paymentMethod === "free" ? "task_alt" : "check_circle"}
+                {isFreeConsultation || paymentMethod === "free" ? "task_alt" : "check_circle"}
               </span>
               <span>
                 {isFinishing
                   ? "Enregistrement en cours..."
-                  : amount.trim() === "0" || paymentMethod === "free"
+                  : isFreeConsultation || paymentMethod === "free"
                   ? "Valider la visite (0 DH — Sans encaissement)"
                   : "Clôturer et envoyer à l'assistante"}
               </span>
@@ -1445,7 +2265,23 @@ export default function ConsultationClient({
         <PrescriptionPDF
           patient={patient}
           medicines={medicines.filter((m) => m.name.trim().length > 0)}
+          biologicalTests={biologicalTests}
+          radiologicalTests={radiologicalTests}
           date={new Date()}
+          diagnosis={fieldValues.diagnosis || null}
+          symptoms={fieldValues.disease || null}
+          vitalsSummary={[
+            ...vitalsFields
+              .map((f) => {
+                const v = (fieldValues[f.id] ?? (f.systemKey ? fieldValues[f.systemKey] : "") ?? "").trim();
+                return v ? `${f.label}: ${v}${f.unit ? ` ${f.unit}` : ""}` : "";
+              })
+              .filter(Boolean),
+            bmi ? `IMC: ${bmi} kg/m²` : "",
+          ]
+            .filter(Boolean)
+            .join(" • ") || null}
+          notes={fieldValues.notes || null}
           settings={settings}
         />
       )}
@@ -1454,12 +2290,232 @@ export default function ConsultationClient({
       {printDoc === "receipt" && (
         <ReceiptPDF
           patient={patient}
-          amount={amount}
-          paymentMethod={paymentMethod}
+          amount={isFreeConsultation ? "0" : String(totalAmount)}
+          consultationFee={isFreeConsultation ? 0 : parseFloat(consultationFee) || 0}
+          consultationIsRefundable={consultationIsRefundable}
+          additionalActs={isFreeConsultation ? [] : additionalActs.filter((a) => a.name.trim().length > 0)}
+          paymentMethod={isFreeConsultation ? "free" : paymentMethod}
           date={new Date()}
           visitId={visitId}
           settings={settings}
         />
+      )}
+
+      {/* Impression Invisible Bilan Biologique */}
+      {printDoc === "bio_order" && (
+        <InvestigationOrderPDF
+          type="biological"
+          patient={patient}
+          items={biologicalTests}
+          date={new Date()}
+          clinicalRenseignements={fieldValues.diagnosis || fieldValues.disease}
+          settings={settings}
+        />
+      )}
+
+      {/* Impression Invisible Bilan Radiologique */}
+      {printDoc === "radio_order" && (
+        <InvestigationOrderPDF
+          type="radiological"
+          patient={patient}
+          items={radiologicalTests}
+          date={new Date()}
+          clinicalRenseignements={fieldValues.diagnosis || fieldValues.disease}
+          settings={settings}
+        />
+      )}
+
+      {/* Modal : Enregistrer comme protocole type */}
+      {showSaveProtocolModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
+                  <span className="material-symbols-outlined text-[18px]">bookmark_add</span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Enregistrer comme protocole type</h3>
+                  <p className="text-[11px] text-slate-500">Réutilisable pour vos futures ordonnances en 1 clic</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSaveProtocolModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  Nom du protocole <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={protocolName}
+                  onChange={(e) => setProtocolName(e.target.value)}
+                  placeholder="Ex: Angine bactérienne adulte, Lombalgie aiguë..."
+                  autoFocus
+                  className="w-full px-3 py-2 text-xs font-semibold bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900 shadow-2xs"
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Contenu qui sera mémorisé :
+                </span>
+                <p className="text-slate-700">
+                  • <strong>{medicines.filter((m) => m.name.trim().length > 0).length}</strong> médicament(s) prescrit(s)
+                </p>
+                {biologicalTests.length > 0 && (
+                  <p className="text-slate-700">
+                    • <strong>{biologicalTests.length}</strong> bilan(s) biologique(s)
+                  </p>
+                )}
+                {radiologicalTests.length > 0 && (
+                  <p className="text-slate-700">
+                    • <strong>{radiologicalTests.length}</strong> examen(s) radiologique(s)
+                  </p>
+                )}
+                {fieldValues.disease && (
+                  <p className="text-slate-700 truncate">
+                    • Motif associé : <em>{fieldValues.disease}</em>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSaveProtocolModal(false)}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-200/80 transition cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={isSavingProtocol || !protocolName.trim()}
+                onClick={handleSaveProtocol}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50"
+              >
+                <span>{isSavingProtocol ? "Enregistrement..." : "Enregistrer le protocole"}</span>
+                <span className="material-symbols-outlined text-[15px]">check</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal : Charger un protocole type */}
+      {showLoadProtocolModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-xl w-full max-h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
+                  <span className="material-symbols-outlined text-[18px]">bookmark</span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Protocoles types d'ordonnance</h3>
+                  <p className="text-[11px] text-slate-500">Sélectionnez un protocole pour pré-remplir l'ordonnance en 1 clic</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLoadProtocolModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3">
+              {protocols.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <span className="material-symbols-outlined text-4xl text-slate-300">bookmark_border</span>
+                  <p className="text-xs font-bold text-slate-700">Aucun protocole enregistré</p>
+                  <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
+                    Prescrivez vos médicaments puis cliquez sur « Enregistrer protocole » pour constituer votre bibliothèque clinique.
+                  </p>
+                </div>
+              ) : (
+                protocols.map((proto) => (
+                  <div
+                    key={proto.id}
+                    className="p-3.5 rounded-xl border border-slate-200/90 bg-white hover:border-indigo-300 hover:bg-indigo-50/20 transition flex items-start justify-between gap-3 shadow-2xs group"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <h4 className="text-xs font-bold text-slate-900">{proto.name}</h4>
+                      {proto.disease && (
+                        <p className="text-[11px] text-slate-500 mt-0.5">Motif : {proto.disease}</p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                        {proto.medicines.map((m, mIdx) => (
+                          <span
+                            key={mIdx}
+                            className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold border border-slate-200"
+                          >
+                            {m.name}
+                          </span>
+                        ))}
+                        {proto.biologicalTests && proto.biologicalTests.length > 0 && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-violet-50 text-violet-800 text-[10px] font-semibold border border-violet-200">
+                            +{proto.biologicalTests.length} bilan(s) bio
+                          </span>
+                        )}
+                        {proto.radiologicalTests && proto.radiologicalTests.length > 0 && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-800 text-[10px] font-semibold border border-sky-200">
+                            +{proto.radiologicalTests.length} radio(s)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 self-center">
+                      <button
+                        type="button"
+                        onClick={() => handleApplyProtocol(proto)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition cursor-pointer shadow-2xs"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">done</span>
+                        <span>Appliquer</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (confirm(`Supprimer le protocole « ${proto.name} » ?`)) {
+                            await deletePrescriptionTemplate(proto.id);
+                            setProtocols((prev) => prev.filter((p) => p.id !== proto.id));
+                            showToast("Protocole supprimé");
+                          }
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                        title="Supprimer ce protocole"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">delete</span>
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowLoadProtocolModal(false)}
+                className="px-4 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-200/80 transition cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modal Dédié : Dépôt & Consultation des Bilans & Pièces Jointes */}

@@ -143,11 +143,11 @@ export default function MedicalAutocomplete({
       </div>
       
       {isOpen && value.length >= 2 && (
-        <div className="absolute z-30 w-full mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden max-h-60 overflow-y-auto">
+        <div className="absolute z-50 w-full min-w-[280px] mt-1.5 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-72 overflow-y-auto divide-y divide-slate-100">
           {isLoading && (
-            <div className="p-3 text-xs text-slate-400 text-center flex items-center justify-center gap-2">
-              <span className="material-symbols-outlined animate-spin text-sky-500 text-sm">sync</span>
-              Recherche approfondie...
+            <div className="px-3 py-2 text-[11px] text-slate-400 text-center flex items-center justify-center gap-1.5">
+              <span className="material-symbols-outlined animate-spin text-sky-500 text-xs">sync</span>
+              <span>Recherche...</span>
             </div>
           )}
           
@@ -156,35 +156,35 @@ export default function MedicalAutocomplete({
               key={i} 
               type="button"
               onClick={() => handleSelect(r)} 
-              className="w-full text-left p-3 hover:bg-sky-50/70 border-b border-slate-100 last:border-0 focus:bg-sky-50 focus:outline-none transition-colors cursor-pointer group"
+              className="w-full text-left px-3 py-2 hover:bg-sky-50/80 focus:bg-sky-50 focus:outline-none transition-colors cursor-pointer group flex items-center justify-between gap-2"
             >
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-slate-800 text-xs group-hover:text-sky-700 transition-colors">
+              <div className="min-w-0 flex-1">
+                <span className="font-semibold text-slate-900 text-xs group-hover:text-sky-700 transition-colors block truncate">
                   {r.name}
                 </span>
-                {r.dosageUnit && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">
-                    {r.dosageUnit}
+                {r.form && (
+                  <span className="text-[10px] text-slate-400 font-medium block truncate">
+                    {r.form}
                   </span>
                 )}
               </div>
-              {r.form && (
-                <div className="text-[10px] text-slate-400 font-medium mt-0.5">
-                  Forme : {r.form}
-                </div>
+              {r.dosageUnit && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 shrink-0">
+                  {r.dosageUnit}
+                </span>
               )}
             </button>
           ))}
 
           {results.length === 0 && !isLoading && (
-            <div className="p-4 text-center bg-slate-50">
-              <p className="text-xs text-slate-500 mb-2">Non répertorié dans la nomenclature.</p>
+            <div className="p-3 text-center bg-slate-50">
+              <p className="text-[11px] text-slate-500 mb-1.5">Non répertorié dans la nomenclature.</p>
               <button 
                 type="button"
                 onClick={handleCustomSave} 
-                className="bg-white border border-slate-200 px-3 py-1.5 rounded-xl shadow-xs text-sky-600 text-xs font-bold hover:border-sky-300 hover:bg-sky-50 transition-all cursor-pointer"
+                className="bg-white border border-slate-200 px-3 py-1.5 rounded-lg shadow-2xs text-sky-700 text-xs font-bold hover:border-sky-300 hover:bg-sky-50 transition-all cursor-pointer"
               >
-                Enregistrer "{value}" pour le cabinet
+                Enregistrer &quot;{value}&quot; pour le cabinet
               </button>
             </div>
           )}

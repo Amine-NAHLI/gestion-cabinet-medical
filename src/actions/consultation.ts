@@ -2,17 +2,24 @@
 
 import { db } from "@/db";
 import { visits, prescriptions, customMedications, patients, appointments } from "@/db/schema";
-import { eq, and, ne, desc, gte, lt } from "drizzle-orm";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
+import { canConsult, getClinicActor } from "@/lib/clinicActor";
+
+async function requireDoctorConsultationAccess() {
+  const actor = await getClinicActor();
+  if (!canConsult(actor)) return { ok: false as const, error: "Consultation non autorisée." };
+  return { ok: true as const, actor: actor! };
+}
 
 export async function updateMedicalNotes(visitId: number, formData: FormData) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+  const auth = await requireDoctorConsultationAccess();
+  if (!auth.ok) return { success: false, error: auth.error };
 
-  const clinicId = await getTenantClinicId();
+  const clinicId = auth.actor.clinicId;
 
   const parseNumericStr = (val: FormDataEntryValue | null) => {
     const cleaned = ((val as string) || "").trim().replace(",", ".");
@@ -44,7 +51,7 @@ export async function updateMedicalNotes(visitId: number, formData: FormData) {
   }
 
   try {
-    await db
+    const [updated] = await db
       .update(visits)
       .set({
         disease,
@@ -57,7 +64,10 @@ export async function updateMedicalNotes(visitId: number, formData: FormData) {
         height,
         customData,
       })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)));
+      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), inArray(visits.status, ["waiting", "calling", "ready", "consulting"])))
+      .returning({ id: visits.id });
+
+    if (!updated) return { success: false, error: "Cette consultation est déjà clôturée ou annulée." };
 
     revalidatePath(`/dashboard/consultation/${visitId}`);
     revalidatePath("/dashboard/patients");
@@ -72,15 +82,15 @@ export async function savePrescription(
   visitId: number,
   medicines: { name: string; instructions: string }[]
 ) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+  const auth = await requireDoctorConsultationAccess();
+  if (!auth.ok) return { success: false, error: auth.error };
 
-  const clinicId = await getTenantClinicId();
+  const clinicId = auth.actor.clinicId;
 
   try {
     // 1. Vérifier que la visite appartient à ce cabinet
     const visitCheck = await db
-      .select({ id: visits.id })
+      .select({ id: visits.id, status: visits.status })
       .from(visits)
       .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)))
       .limit(1);
@@ -88,17 +98,23 @@ export async function savePrescription(
     if (visitCheck.length === 0) {
       return { success: false, error: "Visite introuvable dans ce cabinet." };
     }
+    if (["finished", "cancelled"].includes(visitCheck[0].status)) {
+      return { success: false, error: "Cette consultation est déjà clôturée ou annulée." };
+    }
 
     // 2. Enregistrer ou remplacer l'ordonnance
-    await db.delete(prescriptions).where(eq(prescriptions.visitId, visitId));
-    if (medicines.length > 0) {
-      await db.insert(prescriptions).values({
+    await db.batch([
+      db.delete(prescriptions).where(and(eq(prescriptions.visitId, visitId), eq(prescriptions.clinicId, clinicId))),
+      ...(medicines.length > 0 ? [db.insert(prescriptions).values({
         clinicId,
         visitId,
         medicines,
-      });
+      })] : []),
+    ]);
 
+    if (medicines.length > 0) {
       // 3. Persister les médicaments dans la base du cabinet
+      try {
       for (const med of medicines) {
         if (med.name && med.name.trim().length > 1) {
           const medName = med.name.trim();
@@ -117,6 +133,9 @@ export async function savePrescription(
           }
         }
       }
+      } catch (catalogError) {
+        console.error("Ordonnance enregistrée, catalogue médicaments non mis à jour:", catalogError);
+      }
     }
     
     revalidatePath(`/dashboard/consultation/${visitId}`);
@@ -130,50 +149,95 @@ export async function savePrescription(
 export async function finishConsultation(
   visitId: number,
   amountToPay: number | null,
-  paymentMethod: string = "cash"
+  paymentMethod: string = "cash",
+  financialDetails?: {
+    consultationFee?: number | null;
+    consultationIsRefundable?: boolean;
+    additionalActs?: Array<{ id?: string; name: string; fee: any; isRefundable: boolean }>;
+  }
 ) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+  const auth = await requireDoctorConsultationAccess();
+  if (!auth.ok) return { success: false, error: auth.error };
 
-  const clinicId = await getTenantClinicId();
+  const performedByUserId = auth.actor.id;
+  const performedByName = auth.actor.name;
+  const isPerformedBySubstitute = auth.actor.isSubstitute;
 
-  const isFree = amountToPay === 0 || paymentMethod === "free";
-  const finalAmount = !isFree && amountToPay !== null && !isNaN(amountToPay) && amountToPay > 0 
-    ? amountToPay.toFixed(2) 
+  const clinicId = auth.actor.clinicId;
+
+  const acts = financialDetails?.additionalActs || [];
+  const fee = financialDetails?.consultationFee;
+  if (fee != null && (!Number.isFinite(fee) || fee < 0) ||
+      acts.some((act) => !Number.isFinite(Number(act.fee)) || Number(act.fee) < 0)) {
+    return { success: false, error: "Montant de consultation invalide." };
+  }
+  const calculatedAmount = fee == null ? amountToPay : fee + acts.reduce((sum, act) => sum + Number(act.fee), 0);
+  if (calculatedAmount == null || !Number.isFinite(calculatedAmount) || calculatedAmount < 0) {
+    return { success: false, error: "Montant de consultation invalide." };
+  }
+  if (paymentMethod === "free" && calculatedAmount > 0) {
+    return { success: false, error: "Une consultation gratuite ne peut pas contenir des actes facturés." };
+  }
+
+  const isFree = calculatedAmount === 0 || paymentMethod === "free";
+  const finalAmount = !isFree
+    ? calculatedAmount.toFixed(2)
     : "0.00";
 
+  const consultationFeeVal = !isFree && financialDetails?.consultationFee != null && !isNaN(financialDetails.consultationFee)
+    ? Math.max(0, financialDetails.consultationFee).toFixed(2)
+    : finalAmount;
+
   try {
+    const [existingVisit] = await db
+      .select({
+        status: visits.status,
+        paymentStatus: visits.paymentStatus,
+        paidAt: visits.paidAt,
+      })
+      .from(visits)
+      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)))
+      .limit(1);
+
+    if (!existingVisit || existingVisit.status !== "consulting") {
+      return { success: false, error: "La consultation doit être en cours pour être clôturée." };
+    }
+
     const [finishedVisit] = await db
       .update(visits)
-      .set({ 
-        amountToPay: finalAmount, 
-        status: "finished", 
+      .set({
+        amountToPay: finalAmount,
+        consultationFee: consultationFeeVal,
+        consultationIsRefundable: financialDetails?.consultationIsRefundable ?? true,
+        additionalActs: financialDetails?.additionalActs && financialDetails.additionalActs.length > 0 ? financialDetails.additionalActs : null,
+        status: "finished",
         paymentStatus: isFree ? "paid" : "pending",
         paymentMethod: isFree ? "free" : (paymentMethod || "cash"),
         paidAt: isFree ? new Date() : null,
+        performedByUserId,
+        performedByName,
+        isPerformedBySubstitute,
       })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)))
-      .returning({ patientId: visits.patientId, createdAt: visits.createdAt });
+      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), eq(visits.status, "consulting")))
+      .returning({ patientId: visits.patientId, createdAt: visits.createdAt, isAppointment: visits.isAppointment });
 
-    if (finishedVisit) {
+    if (!finishedVisit) return { success: false, error: "Cette consultation est déjà clôturée ou annulée." };
+    if (finishedVisit.isAppointment) {
       // Clôturer automatiquement le rendez-vous correspondant d'aujourd'hui s'il existe
       const startOfDay = new Date(finishedVisit.createdAt);
       startOfDay.setHours(0, 0, 0, 0);
       const endOfDay = new Date(startOfDay);
       endOfDay.setDate(endOfDay.getDate() + 1);
 
-      await db
+      const [linkedAppointment] = await db.select({ id: appointments.id }).from(appointments)
+        .where(and(eq(appointments.clinicId, clinicId), eq(appointments.patientId, finishedVisit.patientId),
+          eq(appointments.status, "admitted"), sql`${appointments.date} >= ${startOfDay}`,
+          sql`${appointments.date} < ${endOfDay}`))
+        .orderBy(appointments.id).limit(1);
+      if (linkedAppointment) await db
         .update(appointments)
         .set({ status: "completed" })
-        .where(
-          and(
-            eq(appointments.clinicId, clinicId),
-            eq(appointments.patientId, finishedVisit.patientId),
-            ne(appointments.status, "cancelled"),
-            gte(appointments.date, startOfDay),
-            lt(appointments.date, endOfDay)
-          )
-        );
+        .where(and(eq(appointments.id, linkedAppointment.id), eq(appointments.status, "admitted")));
     }
     
     revalidatePath("/dashboard", "layout");
@@ -187,26 +251,32 @@ export async function finishConsultation(
   }
 }
 
-export async function markConsultationActive(visitId: number) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false };
+export async function markConsultationActive(
+  visitId: number,
+  options?: { skipRevalidate?: boolean }
+) {
+  const actor = await getClinicActor();
+  if (!canConsult(actor)) return { success: false };
 
-  const clinicId = await getTenantClinicId();
+  const clinicId = actor!.clinicId;
 
   try {
-    await db
+    const [updated] = await db
       .update(visits)
       .set({ status: "consulting" })
       .where(
         and(
           eq(visits.id, visitId),
           eq(visits.clinicId, clinicId),
-          ne(visits.status, "finished"),
-          ne(visits.status, "cancelled")
+          inArray(visits.status, ["waiting", "calling", "ready", "consulting"])
         )
-      );
+      ).returning({ id: visits.id });
 
-    revalidatePath("/dashboard", "layout");
+    if (!updated) return { success: false };
+
+    if (!options?.skipRevalidate) {
+      revalidatePath("/dashboard", "layout");
+    }
     return { success: true };
   } catch (error) {
     console.error("Erreur activation consultation:", error);
@@ -215,10 +285,9 @@ export async function markConsultationActive(visitId: number) {
 }
 
 export async function getActiveConsultation() {
-  const session = await getServerSession(authOptions);
-  if (!session || (session.user as any)?.role !== "doctor") return null;
-
-  const clinicId = await getTenantClinicId();
+  const actor = await getClinicActor();
+  if (!canConsult(actor)) return null;
+  const clinicId = actor!.clinicId;
 
   try {
     const activeVisits = await db
@@ -282,25 +351,20 @@ export async function addVisitDocument(
     notes?: string | null;
   }
 ) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const clinicId = await getTenantClinicId();
+  const actor = await getClinicActor();
+  if (!canConsult(actor)) return { success: false, error: "Ajout de document non autorisé." };
+  const clinicId = actor!.clinicId;
 
   try {
     const visitRes = await db
-      .select({ id: visits.id, documents: visits.documents })
+      .select({ id: visits.id, status: visits.status })
       .from(visits)
       .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)))
       .limit(1);
 
-    if (visitRes.length === 0) {
+    if (visitRes.length === 0 || ["finished", "cancelled"].includes(visitRes[0].status)) {
       return { success: false, error: "Consultation introuvable." };
     }
-
-    const currentDocs: ClinicalDocument[] = Array.isArray(visitRes[0].documents)
-      ? (visitRes[0].documents as any)
-      : [];
 
     const newDoc: ClinicalDocument = {
       id: "doc_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7),
@@ -313,12 +377,12 @@ export async function addVisitDocument(
       createdAt: new Date().toISOString(),
     };
 
-    const updatedDocs = [newDoc, ...currentDocs];
-
-    await db
+    const [updated] = await db
       .update(visits)
-      .set({ documents: updatedDocs })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)));
+      .set({ documents: sql`(jsonb_build_array(${JSON.stringify(newDoc)}::jsonb) || coalesce(${visits.documents}::jsonb, '[]'::jsonb))::json` })
+      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), inArray(visits.status, ["waiting", "calling", "ready", "consulting"])))
+      .returning({ id: visits.id });
+    if (!updated) return { success: false, error: "Consultation clôturée ou annulée." };
 
     revalidatePath(`/dashboard/consultation/${visitId}`);
     revalidatePath("/dashboard/history");
@@ -330,10 +394,9 @@ export async function addVisitDocument(
 }
 
 export async function deleteVisitDocument(visitId: number, documentId: string) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const clinicId = await getTenantClinicId();
+  const actor = await getClinicActor();
+  if (!canConsult(actor)) return { success: false, error: "Suppression de document non autorisée." };
+  const clinicId = actor!.clinicId;
 
   try {
     const visitRes = await db
@@ -350,12 +413,13 @@ export async function deleteVisitDocument(visitId: number, documentId: string) {
       ? (visitRes[0].documents as any)
       : [];
 
-    const updatedDocs = currentDocs.filter((d) => d.id !== documentId);
-
-    await db
+    if (!currentDocs.some((doc) => doc.id === documentId)) return { success: false, error: "Document introuvable." };
+    const [updated] = await db
       .update(visits)
-      .set({ documents: updatedDocs })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)));
+      .set({ documents: sql`(SELECT coalesce(jsonb_agg(item), '[]'::jsonb) FROM jsonb_array_elements(coalesce(${visits.documents}::jsonb, '[]'::jsonb)) AS item WHERE item->>'id' <> ${documentId})::json` })
+      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), inArray(visits.status, ["waiting", "calling", "ready", "consulting"])))
+      .returning({ id: visits.id });
+    if (!updated) return { success: false, error: "Consultation clôturée ou annulée." };
 
     revalidatePath(`/dashboard/consultation/${visitId}`);
     revalidatePath("/dashboard/history");
