@@ -1,17 +1,20 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { searchPatients } from "@/actions/patients";
 import { createAppointment, createNewPatientAndAppointment } from "@/actions/appointments";
 
 export default function AddAppointmentModal() {
+  const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const [tab, setTab] = useState<"existing" | "new">("existing");
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [selectedPatient, setSelectedPatient] = useState<any | null>(null);
+  const [patientPhoneInput, setPatientPhoneInput] = useState("");
   const [date, setDate] = useState("");
   const [time, setTime] = useState("09:30");
   const [reason, setReason] = useState("Consultation générale");
@@ -42,12 +45,18 @@ export default function AddAppointmentModal() {
       setErrorMsg("Veuillez choisir une date.");
       return;
     }
+    const effectivePhone = (selectedPatient.phone || "").trim() || patientPhoneInput.trim();
+    if (!effectivePhone || effectivePhone.replace(/\D/g, "").length < 8) {
+      setErrorMsg("Le numéro de téléphone du patient est obligatoire pour programmer un RDV.");
+      return;
+    }
     setIsLoading(true);
-    const res = await createAppointment(selectedPatient.id, date, time, reason);
+    const res = await createAppointment(selectedPatient.id, date, time, reason, patientPhoneInput || null);
     setIsLoading(false);
     if (res.success) {
       setIsOpen(false);
       resetState();
+      router.refresh();
     } else {
       setErrorMsg(res.error || "Erreur de création.");
     }
@@ -64,6 +73,7 @@ export default function AddAppointmentModal() {
     if (res.success) {
       setIsOpen(false);
       resetState();
+      router.refresh();
     } else {
       setErrorMsg(res.error || "Erreur de création.");
     }
@@ -71,6 +81,7 @@ export default function AddAppointmentModal() {
 
   function resetState() {
     setSelectedPatient(null);
+    setPatientPhoneInput("");
     setSearchQuery("");
     setSearchResults([]);
     setDate("");
@@ -163,22 +174,43 @@ export default function AddAppointmentModal() {
                       Sélectionner le Patient *
                     </label>
                     {selectedPatient ? (
-                      <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl flex items-center justify-between">
-                        <div>
-                          <p className="font-bold text-indigo-900 text-xs">
-                            {selectedPatient.lastName} {selectedPatient.firstName}
-                          </p>
-                          <p className="text-[11px] text-indigo-700">
-                            Tél : {selectedPatient.phone} • {selectedPatient.age} ans
-                          </p>
+                      <div className="space-y-2.5">
+                        <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl flex items-center justify-between">
+                          <div>
+                            <p className="font-bold text-indigo-900 text-xs">
+                              {selectedPatient.lastName} {selectedPatient.firstName}
+                            </p>
+                            <p className="text-[11px] text-indigo-700">
+                              Tél : {selectedPatient.phone || "Non renseigné"} • {selectedPatient.age} ans
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPatient(null);
+                              setPatientPhoneInput("");
+                            }}
+                            className="text-xs text-indigo-600 font-bold hover:underline"
+                          >
+                            Changer
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPatient(null)}
-                          className="text-xs text-indigo-600 font-bold hover:underline"
-                        >
-                          Changer
-                        </button>
+
+                        {!selectedPatient.phone?.trim() && (
+                          <div>
+                            <label className="block text-xs font-bold text-amber-800 mb-1">
+                              Numéro de téléphone du patient * (requis pour le RDV et le rappel WhatsApp)
+                            </label>
+                            <input
+                              type="tel"
+                              required
+                              value={patientPhoneInput}
+                              onChange={(e) => setPatientPhoneInput(e.target.value)}
+                              placeholder="Ex: 06 12 34 56 78"
+                              className="w-full px-3.5 py-2.5 rounded-xl border border-amber-300 bg-amber-50/40 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-900"
+                            />
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="space-y-2">

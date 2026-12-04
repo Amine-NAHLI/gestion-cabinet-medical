@@ -3,25 +3,49 @@
 import { db } from "@/db";
 import { appointments, visits, patients } from "@/db/schema";
 import { revalidatePath } from "next/cache";
-import { eq, asc, desc, and } from "drizzle-orm";
+import { eq, asc, desc, and, inArray, gte, sql } from "drizzle-orm";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
+import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
 
 export async function createAppointment(
   patientId: number,
   dateStr: string,
   timeStr: string = "09:00",
-  reason: string = "Consultation générale"
+  reason: string = "Consultation générale",
+  phoneOverride?: string | null
 ) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const clinicId = await getTenantClinicId();
+  const actor = await getClinicActor();
+  if (!await canAccessArea(actor, "canAccessAppointments")) return { success: false, error: "Accès aux rendez-vous non autorisé." };
+  const clinicId = actor!.clinicId;
 
   try {
+    const [patient] = await db
+      .select({ id: patients.id, phone: patients.phone })
+      .from(patients)
+      .where(and(eq(patients.id, patientId), eq(patients.clinicId, clinicId)))
+      .limit(1);
+
+    if (!patient) {
+      return { success: false, error: "Patient introuvable dans ce cabinet." };
+    }
+
+    const cleanOverride = (phoneOverride || "").trim();
+    const effectivePhone = cleanOverride || (patient.phone || "").trim();
+    if (!effectivePhone || effectivePhone.replace(/\D/g, "").length < 8) {
+      return {
+        success: false,
+        error: "Le numéro de téléphone du patient est obligatoire pour enregistrer un rendez-vous.",
+      };
+    }
+
     const targetDate = new Date(dateStr);
-    await db.insert(appointments).values({
+    if (isNaN(targetDate.getTime())) {
+      return { success: false, error: "Date de rendez-vous invalide." };
+    }
+
+    const create = db.insert(appointments).values({
       clinicId,
       patientId,
       date: targetDate,
@@ -29,6 +53,15 @@ export async function createAppointment(
       reason: reason || "Consultation générale",
       status: "scheduled",
     });
+    if (cleanOverride && cleanOverride !== patient.phone) {
+      await db.batch([
+        create,
+        db.update(patients).set({ phone: cleanOverride })
+          .where(and(eq(patients.id, patientId), eq(patients.clinicId, clinicId))),
+      ]);
+    } else {
+      await create;
+    }
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/appointments");
@@ -39,11 +72,34 @@ export async function createAppointment(
   }
 }
 
-export async function createNewPatientAndAppointment(formData: FormData) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+export async function updateAppointmentPatientPhone(patientId: number, rawPhone: string) {
+  const actor = await getClinicActor();
+  if (!await canAccessArea(actor, "canAccessAppointments")) return { success: false, error: "Accès aux rendez-vous non autorisé." };
+  const clinicId = actor!.clinicId;
+  const cleanPhone = rawPhone.trim();
+  if (!cleanPhone || cleanPhone.replace(/\D/g, "").length < 8) {
+    return { success: false, error: "Veuillez saisir un numéro de téléphone valide." };
+  }
 
-  const clinicId = await getTenantClinicId();
+  try {
+    await db
+      .update(patients)
+      .set({ phone: cleanPhone })
+      .where(and(eq(patients.id, patientId), eq(patients.clinicId, clinicId)));
+
+    revalidatePath("/dashboard/appointments");
+    revalidatePath("/dashboard/history");
+    return { success: true, phone: cleanPhone };
+  } catch (error) {
+    console.error("Erreur mise à jour téléphone patient:", error);
+    return { success: false, error: "Impossible d'enregistrer le numéro de téléphone." };
+  }
+}
+
+export async function createNewPatientAndAppointment(formData: FormData) {
+  const actor = await getClinicActor();
+  if (!await canAccessArea(actor, "canAccessAppointments")) return { success: false, error: "Accès aux rendez-vous non autorisé." };
+  const clinicId = actor!.clinicId;
 
   const firstName = (formData.get("firstName") as string || "").trim();
   const lastName = (formData.get("lastName") as string || "").trim();
@@ -54,6 +110,17 @@ export async function createNewPatientAndAppointment(formData: FormData) {
   const dateStr = formData.get("date") as string;
   const timeStr = (formData.get("time") as string || "09:30").trim();
   const reason = (formData.get("reason") as string || "Consultation générale").trim();
+  const appointmentDate = new Date(dateStr);
+  if (isNaN(appointmentDate.getTime()) || !firstName || !lastName) {
+    return { success: false, error: "Nom du patient ou date de rendez-vous invalide." };
+  }
+
+  if (!phone || phone.replace(/\D/g, "").length < 8) {
+    return {
+      success: false,
+      error: "Le numéro de téléphone du patient est obligatoire pour enregistrer un rendez-vous.",
+    };
+  }
 
   try {
     // 1. Chercher si le patient existe déjà dans ce cabinet
@@ -82,31 +149,21 @@ export async function createNewPatientAndAppointment(formData: FormData) {
     }
 
     if (!targetPatientId) {
-      const [newPatient] = await db
-        .insert(patients)
-        .values({
-          clinicId,
-          firstName,
-          lastName,
-          phone,
-          age,
-          mutuelle,
-          cin,
-        })
-        .returning();
-      targetPatientId = newPatient.id;
+      await db.execute(sql`
+        WITH created AS (
+          INSERT INTO patients (clinic_id, first_name, last_name, phone, age, mutuelle, cin)
+          VALUES (${clinicId}, ${firstName}, ${lastName}, ${phone}, ${age}, ${mutuelle}, ${cin})
+          RETURNING id
+        )
+        INSERT INTO appointments (clinic_id, patient_id, date, time, reason, status)
+        SELECT ${clinicId}, id, ${appointmentDate}, ${timeStr}, ${reason}, 'scheduled' FROM created
+      `);
+    } else {
+      await db.insert(appointments).values({
+        clinicId, patientId: targetPatientId, date: appointmentDate,
+        time: timeStr, reason, status: "scheduled",
+      });
     }
-
-    // 2. Créer le rendez-vous pour ce cabinet
-    const appointmentDate = new Date(dateStr);
-    await db.insert(appointments).values({
-      clinicId,
-      patientId: targetPatientId,
-      date: appointmentDate,
-      time: timeStr,
-      reason,
-      status: "scheduled",
-    });
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/appointments");
@@ -117,26 +174,69 @@ export async function createNewPatientAndAppointment(formData: FormData) {
   }
 }
 
-export async function transformAppointmentToVisit(appointmentId: number, patientId: number) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const clinicId = await getTenantClinicId();
+export async function transformAppointmentToVisit(appointmentId: number, _patientId: number) {
+  const actor = await getClinicActor();
+  if (!await canAccessArea(actor, "canAccessQueue") || !await canAccessArea(actor, "canAccessAppointments")) {
+    return { success: false, error: "Admission non autorisée." };
+  }
+  const clinicId = actor!.clinicId;
 
   try {
-    // 1. Créer une visite dans la file d'attente d'aujourd'hui pour ce cabinet
-    await db.insert(visits).values({
-      clinicId,
-      patientId,
-      status: "waiting",
-      isAppointment: true,
-    });
+    const [appt] = await db
+      .select({ id: appointments.id, patientId: appointments.patientId, status: appointments.status, date: appointments.date })
+      .from(appointments)
+      .where(and(eq(appointments.id, appointmentId), eq(appointments.clinicId, clinicId)))
+      .limit(1);
 
-    // 2. Mettre à jour le statut du RDV de ce cabinet
-    await db
-      .update(appointments)
-      .set({ status: "admitted" })
-      .where(and(eq(appointments.id, appointmentId), eq(appointments.clinicId, clinicId)));
+    if (!appt) {
+      return { success: false, error: "Rendez-vous introuvable." };
+    }
+    if (appt.status !== "scheduled") {
+      return { success: false, error: "Ce rendez-vous a déjà été admis ou clôturé." };
+    }
+
+    const patientId = appt.patientId;
+    const appointmentDay = new Date(appt.date);
+    const today = new Date();
+    if (
+      appointmentDay.getFullYear() !== today.getFullYear() ||
+      appointmentDay.getMonth() !== today.getMonth() ||
+      appointmentDay.getDate() !== today.getDate()
+    ) {
+      return { success: false, error: "Seul un rendez-vous du jour peut être admis." };
+    }
+
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const activeToday = await db
+      .select({ id: visits.id })
+      .from(visits)
+      .where(
+        and(
+          eq(visits.clinicId, clinicId),
+          eq(visits.patientId, patientId),
+          inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
+          gte(visits.createdAt, todayStart)
+        )
+      )
+      .limit(1);
+
+    if (activeToday.length > 0) {
+      return { success: false, error: "Ce patient est déjà dans la file d'attente aujourd'hui." };
+    }
+
+    // 1. Créer une visite dans la file d'attente d'aujourd'hui pour ce cabinet
+    const admitted = await db.execute(sql`
+      WITH claimed AS (
+        UPDATE appointments SET status = 'admitted'
+        WHERE id = ${appointmentId} AND clinic_id = ${clinicId} AND status = 'scheduled'
+        RETURNING patient_id, clinic_id
+      )
+      INSERT INTO visits (clinic_id, patient_id, status, is_appointment)
+      SELECT clinic_id, patient_id, 'waiting', true FROM claimed
+      RETURNING id
+    `);
+    if (admitted.rows.length === 0) return { success: false, error: "Ce rendez-vous a déjà été admis." };
     
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/appointments");
@@ -149,16 +249,17 @@ export async function transformAppointmentToVisit(appointmentId: number, patient
 }
 
 export async function cancelAppointment(appointmentId: number) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const clinicId = await getTenantClinicId();
+  const actor = await getClinicActor();
+  if (!await canAccessArea(actor, "canAccessAppointments")) return { success: false, error: "Accès aux rendez-vous non autorisé." };
+  const clinicId = actor!.clinicId;
 
   try {
-    await db
+    const [cancelled] = await db
       .update(appointments)
       .set({ status: "cancelled" })
-      .where(and(eq(appointments.id, appointmentId), eq(appointments.clinicId, clinicId)));
+      .where(and(eq(appointments.id, appointmentId), eq(appointments.clinicId, clinicId), eq(appointments.status, "scheduled")))
+      .returning({ id: appointments.id });
+    if (!cancelled) return { success: false, error: "Seul un rendez-vous programmé peut être annulé." };
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/appointments");

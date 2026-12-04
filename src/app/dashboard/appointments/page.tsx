@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { appointments, patients } from "@/db/schema";
 import { eq, asc, not, and } from "drizzle-orm";
 import { getTenantClinicId } from "@/lib/tenant";
+import { getClinicSettings } from "@/actions/settings";
 import AppointmentsClient, { AppointmentItem } from "./AppointmentsClient";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +14,7 @@ export default async function AppointmentsPage() {
   const user = session?.user as { role?: string } | undefined;
   const role = user?.role;
   const clinicId = await getTenantClinicId();
+  const settings = await getClinicSettings();
 
   // Récupérer les rendez-vous non annulés triés par date pour ce cabinet
   const appointmentsList = await db
@@ -50,5 +52,12 @@ export default async function AppointmentsPage() {
     },
   }));
 
-  return <AppointmentsClient initialAppointments={formatted} role={role} />;
+  return (
+    <AppointmentsClient
+      initialAppointments={formatted}
+      role={role}
+      clinicName={settings.clinicName}
+      doctorName={settings.doctorName}
+    />
+  );
 }

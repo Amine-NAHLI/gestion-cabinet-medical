@@ -17,8 +17,14 @@ export default function TransformAppointmentButton({
 
   async function handleTransform() {
     setLoading(true);
-    await transformAppointmentToVisit(appointmentId, patientId);
-    setLoading(false);
+    try {
+      const result = await transformAppointmentToVisit(appointmentId, patientId);
+      if (!result.success) alert(result.error || "Admission impossible.");
+    } catch {
+      alert("Admission impossible.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   if (variant === "dashboard") {
