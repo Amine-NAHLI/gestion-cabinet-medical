@@ -1,12 +1,23 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   updateClinicSettings,
   updateConsultationFields,
   updatePrescriptionTemplate,
+  updatePrescriptionPrintSettings,
+  PrescriptionPrintOptions,
+  updateSecretaryPermissions,
   requestSubscriptionChange,
+  changeOwnPassword,
 } from "@/actions/settings";
+import {
+  saveSubstituteSettings,
+  getSubstituteActivityReport,
+  SubstituteConfigData,
+  SubstitutePermissions,
+  SubstituteActivityReport,
+} from "@/actions/substitute";
 import {
   ConsultationFieldConfig,
   ConsultationFieldType,
@@ -22,6 +33,8 @@ import { motion, AnimatePresence } from "framer-motion";
 
 interface SettingsClientProps {
   role: string;
+  isSubstitute?: boolean;
+  initialSubstitute?: SubstituteConfigData | null;
   initialSettings: {
     clinicName: string;
     doctorName: string;
@@ -39,6 +52,22 @@ interface SettingsClientProps {
     prescriptionTemplateUrl: string | null;
     prescriptionTemplateName: string | null;
     prescriptionTemplateLayout: PrescriptionTemplateLayout;
+    prescriptionPaperType?: string | null;
+    prescriptionPaperSize?: string | null;
+    prescriptionPrintOptions?: PrescriptionPrintOptions | null;
+    secretaryPermissions?: {
+      showVitals?: boolean;
+      showAntecedentsAllergies?: boolean;
+      showMedicalNotesDiagnosis?: boolean;
+      showPrescriptionsAndTests?: boolean;
+      showFullHistory?: boolean;
+      canAccessQueue?: boolean;
+      canAccessPayments?: boolean;
+      canAccessAppointments?: boolean;
+      canAccessDirectory?: boolean;
+      canAccessStats?: boolean;
+      canAccessSettings?: boolean;
+    } | null;
     supportWhatsapp?: string;
     supportWhatsappMessage?: string;
     supportEmail?: string;
@@ -65,12 +94,154 @@ const FIELD_TYPE_LABELS: Record<ConsultationFieldType, string> = {
 
 export default function SettingsClient({
   role,
+  isSubstitute = false,
+  initialSubstitute,
   initialSettings,
 }: SettingsClientProps) {
-  const isDoctor = role === "doctor";
-  const [activeTab, setActiveTab] = useState<"general" | "fields" | "template" | "subscription">("general");
+  const isDoctor = role === "doctor" && !isSubstitute;
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("");
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState("");
+  const [isChangingOwnPwd, setIsChangingOwnPwd] = useState(false);
+
+  async function handleChangeOwnPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (newPasswordInput.trim().length < 6) {
+      showToast("Le nouveau mot de passe doit contenir au moins 6 caractères.", "error");
+      return;
+    }
+    if (newPasswordInput.trim() !== confirmNewPasswordInput.trim()) {
+      showToast("Les deux mots de passe ne correspondent pas.", "error");
+      return;
+    }
+    setIsChangingOwnPwd(true);
+    try {
+      const res = await changeOwnPassword({
+        currentPassword: currentPasswordInput,
+        newPassword: newPasswordInput.trim(),
+      });
+      if (res.success) {
+        setCurrentPasswordInput("");
+        setNewPasswordInput("");
+        setConfirmNewPasswordInput("");
+        showToast("Votre mot de passe a été modifié avec succès.");
+      } else {
+        showToast(res.error || "Erreur lors de la modification.", "error");
+      }
+    } finally {
+      setIsChangingOwnPwd(false);
+    }
+  }
+  const [activeTab, setActiveTab] = useState<"general" | "fields" | "template" | "privacy" | "substitute" | "subscription">("general");
   const [isLoading, setIsLoading] = useState(false);
   const [toast, setToast] = useState<{ type: "success" | "error"; msg: string } | null>(null);
+
+  // Configuration Médecin Remplaçant
+  const [subEnabled, setSubEnabled] = useState<boolean>(Boolean(initialSubstitute?.enabled));
+  const [subName, setSubName] = useState<string>(initialSubstitute?.name || "");
+  const [subEmail, setSubEmail] = useState<string>(initialSubstitute?.email || "");
+  const [subPassword, setSubPassword] = useState<string>("");
+  const [subStartDate, setSubStartDate] = useState<string>(initialSubstitute?.startDate || "");
+  const [subEndDate, setSubEndDate] = useState<string>(initialSubstitute?.endDate || "");
+  const [subPerms, setSubPerms] = useState<SubstitutePermissions>(
+    initialSubstitute?.permissions || {
+      canConsult: true,
+      canViewHistory: true,
+      canViewStats: false,
+      canEditPatientClinical: true,
+    }
+  );
+  const [isSavingSub, setIsSavingSub] = useState(false);
+  const [hasSavedSubstitute, setHasSavedSubstitute] = useState<boolean>(
+    Boolean(initialSubstitute?.hasExistingAccount)
+  );
+  const [subReport, setSubReport] = useState<SubstituteActivityReport | null>(null);
+  const [isLoadingSubReport, setIsLoadingSubReport] = useState(false);
+
+  const loadSubstituteReport = async () => {
+    setIsLoadingSubReport(true);
+    try {
+      const report = await getSubstituteActivityReport();
+      setSubReport(report);
+    } finally {
+      setIsLoadingSubReport(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "substitute" && hasSavedSubstitute && !subReport) {
+      loadSubstituteReport();
+    }
+  }, [activeTab, hasSavedSubstitute]);
+
+  async function handleSaveSubstitute() {
+    setIsSavingSub(true);
+    try {
+      const res = await saveSubstituteSettings({
+        enabled: subEnabled,
+        name: subName,
+        email: subEmail,
+        password: subPassword || undefined,
+        startDate: subStartDate,
+        endDate: subEndDate,
+        permissions: subPerms,
+      });
+      if (res.success) {
+        setSubPassword("");
+        setHasSavedSubstitute(true);
+        showToast(
+          subEnabled
+            ? "Accès Médecin Remplaçant enregistré et activé."
+            : "Accès Médecin Remplaçant désactivé."
+        );
+      } else {
+        showToast(res.error || "Erreur lors de la sauvegarde.", "error");
+      }
+    } finally {
+      setIsSavingSub(false);
+    }
+  }
+
+  // Préférences impression ordonnances & bilans
+  const [paperType, setPaperType] = useState<"blank_pure" | "custom_template">(
+    initialSettings.prescriptionPaperType === "blank_pure"
+      ? "blank_pure"
+      : initialSettings.prescriptionTemplateUrl
+      ? "custom_template"
+      : "blank_pure"
+  );
+  const [paperSize, setPaperSize] = useState<"a5" | "a4">(
+    initialSettings.prescriptionPaperSize === "a4" ? "a4" : "a5"
+  );
+  const [printOptions, setPrintOptions] = useState<PrescriptionPrintOptions>({
+    showPatientInfo: initialSettings.prescriptionPrintOptions?.showPatientInfo ?? true,
+    showDateCity: initialSettings.prescriptionPrintOptions?.showDateCity ?? true,
+    showVitals: initialSettings.prescriptionPrintOptions?.showVitals ?? false,
+    showSymptoms: initialSettings.prescriptionPrintOptions?.showSymptoms ?? false,
+    showMedicines: initialSettings.prescriptionPrintOptions?.showMedicines ?? true,
+    showBiologicalTests: initialSettings.prescriptionPrintOptions?.showBiologicalTests ?? true,
+    showRadiologicalTests: initialSettings.prescriptionPrintOptions?.showRadiologicalTests ?? true,
+    showDiagnosis: initialSettings.prescriptionPrintOptions?.showDiagnosis ?? false,
+    showNotes: initialSettings.prescriptionPrintOptions?.showNotes ?? false,
+    showSignatureBox: initialSettings.prescriptionPrintOptions?.showSignatureBox ?? true,
+  });
+  const [isSavingPrintSettings, setIsSavingPrintSettings] = useState(false);
+
+  // Droits et confidentialité secrétariat
+  const [secPermissions, setSecPermissions] = useState({
+    showVitals: initialSettings.secretaryPermissions?.showVitals ?? true,
+    showAntecedentsAllergies: initialSettings.secretaryPermissions?.showAntecedentsAllergies ?? true,
+    showMedicalNotesDiagnosis: initialSettings.secretaryPermissions?.showMedicalNotesDiagnosis ?? false,
+    showPrescriptionsAndTests: initialSettings.secretaryPermissions?.showPrescriptionsAndTests ?? false,
+    showFullHistory: initialSettings.secretaryPermissions?.showFullHistory ?? false,
+    canAccessQueue: initialSettings.secretaryPermissions?.canAccessQueue ?? true,
+    canAccessPayments: initialSettings.secretaryPermissions?.canAccessPayments ?? true,
+    canAccessAppointments: initialSettings.secretaryPermissions?.canAccessAppointments ?? true,
+    canAccessDirectory: initialSettings.secretaryPermissions?.canAccessDirectory ?? true,
+    canAccessStats: initialSettings.secretaryPermissions?.canAccessStats ?? true,
+    canAccessSettings: initialSettings.secretaryPermissions?.canAccessSettings ?? true,
+  });
+  const [isSavingPrivacy, setIsSavingPrivacy] = useState(false);
 
   // Gestion du changement de formule
   const [changePlan, setChangePlan] = useState<"standard" | "pro">(
@@ -318,6 +489,37 @@ export default function SettingsClient({
     }
   }
 
+  async function handleSavePrintSettings() {
+    setIsSavingPrintSettings(true);
+    try {
+      const [res, layoutRes] = await Promise.all([
+        updatePrescriptionPrintSettings(paperType, paperSize, printOptions),
+        updatePrescriptionTemplate({ templateUrl, templateName, layout }),
+      ]);
+      if (res.success && layoutRes.success) {
+        showToast("Format, contenu et positionnement enregistrés avec succès.");
+      } else {
+        showToast(res.error || layoutRes.error || "Erreur de sauvegarde.", "error");
+      }
+    } finally {
+      setIsSavingPrintSettings(false);
+    }
+  }
+
+  async function handleSavePrivacySettings() {
+    setIsSavingPrivacy(true);
+    try {
+      const res = await updateSecretaryPermissions(secPermissions);
+      if (res.success) {
+        showToast("Droits et confidentialité secrétariat mis à jour.");
+      } else {
+        showToast(res.error || "Erreur de sauvegarde.", "error");
+      }
+    } finally {
+      setIsSavingPrivacy(false);
+    }
+  }
+
   function handleTestDownloadPdf() {
     downloadFilledPrescriptionPdf({
       patient: {
@@ -459,8 +661,35 @@ export default function SettingsClient({
               }`}
             >
               <span className="material-symbols-outlined text-[17px]">description</span>
-              <span>Template d'ordonnance</span>
+              <span>Modèle & Format d'ordonnance</span>
               {templateUrl && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("privacy")}
+              className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
+                activeTab === "privacy"
+                  ? "border-slate-900 text-slate-900 font-semibold"
+                  : "border-transparent text-slate-500 font-medium hover:text-slate-800"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[17px]">security</span>
+              <span>Confidentialité Secrétariat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("substitute")}
+              className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
+                activeTab === "substitute"
+                  ? "border-slate-900 text-slate-900 font-semibold"
+                  : "border-transparent text-slate-500 font-medium hover:text-slate-800"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[17px]">badge</span>
+              <span>Médecin Remplaçant</span>
+              {subEnabled && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
             </button>
           </>
         )}
@@ -727,13 +956,105 @@ export default function SettingsClient({
           </div>
 
           <div className="px-5 sm:px-6 py-4 bg-slate-50/70 flex justify-end rounded-b-xl">
+            {isDoctor ? (
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition cursor-pointer disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-[16px]">save</span>
+                <span>{isLoading ? "Enregistrement..." : "Enregistrer"}</span>
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500 font-medium">
+                Ces informations sont gérées par le médecin titulaire (lecture seule).
+              </span>
+            )}
+          </div>
+        </form>
+      )}
+
+      {/* Carte Sécurité & Mot de passe accessible à TOUS les comptes (Médecin, Assistante, Remplaçant) */}
+      {activeTab === "general" && (
+        <form
+          onSubmit={handleChangeOwnPassword}
+          className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(16,24,40,0.04)] divide-y divide-slate-200/80 max-w-4xl"
+        >
+          <div className="p-5 sm:p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[18px]">lock_reset</span>
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Sécurité &amp; Mot de passe
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Modifiez votre mot de passe personnel à tout moment.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mot de passe actuel *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={currentPasswordInput}
+                  onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                  placeholder="••••••••"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Nouveau mot de passe *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  readOnly
+                  onFocus={(e) => e.currentTarget.removeAttribute("readonly")}
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  placeholder="Minimum 6 caractères"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Confirmer le nouveau mot de passe *
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  readOnly
+                  onFocus={(e) => e.currentTarget.removeAttribute("readonly")}
+                  value={confirmNewPasswordInput}
+                  onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                  placeholder="Retapez le mot de passe"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="px-5 sm:px-6 py-4 bg-slate-50/70 flex justify-end rounded-b-xl">
             <button
               type="submit"
-              disabled={isLoading}
+              disabled={isChangingOwnPwd}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition cursor-pointer disabled:opacity-60"
             >
-              <span className="material-symbols-outlined text-[16px]">save</span>
-              <span>{isLoading ? "Enregistrement..." : "Enregistrer"}</span>
+              <span className="material-symbols-outlined text-[16px]">key</span>
+              <span>{isChangingOwnPwd ? "Modification..." : "Mettre à jour mon mot de passe"}</span>
             </button>
           </div>
         </form>
@@ -1095,49 +1416,214 @@ export default function SettingsClient({
           ONGLET 3 : TEMPLATE D'ORDONNANCE (PHOTO OU PDF)
          ============================================================ */}
       {activeTab === "template" && isDoctor && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-5 bg-white p-5 rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(16,24,40,0.04)] space-y-5">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">Votre modèle d'ordonnance</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Importez votre papier à en-tête (Photo PNG/JPG ou PDF). Les ordonnances s'y rempliront automatiquement.
-              </p>
-            </div>
+        <div className="space-y-6">
+          {/* CARTE : Choix du papier & Format d'impression (Page Blanche vs Pré-imprimé / A4 vs A5) */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span className="material-symbols-outlined text-slate-600 text-[18px]">print</span>
+                  <span>Format d'impression & Type de papier</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Choisissez si vous imprimez sur une page vierge complète ou sur votre papier physique à en-tête.
+                </p>
+              </div>
 
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,application/pdf"
-                onChange={handleFileSelect}
-                className="hidden"
-              />
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isConvertingFile}
-                className="w-full p-5 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 hover:bg-slate-100/70 transition flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer disabled:opacity-60"
+                onClick={handleSavePrintSettings}
+                disabled={isSavingPrintSettings}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50"
               >
-                <span className="material-symbols-outlined text-2xl text-slate-500">
-                  {isConvertingFile ? "hourglass_top" : "upload_file"}
-                </span>
-                <p className="text-xs font-semibold text-slate-900">
-                  {isConvertingFile
-                    ? "Conversion en cours..."
-                    : templateUrl
-                    ? "Remplacer le fichier (Photo ou PDF)"
-                    : "Choisir une photo ou un PDF"}
-                </p>
-                {templateName && (
-                  <p className="text-[11px] text-slate-500 truncate max-w-full">{templateName}</p>
-                )}
+                <span>{isSavingPrintSettings ? "Enregistrement..." : "Enregistrer ce format"}</span>
+                <span className="material-symbols-outlined text-[15px]">check</span>
               </button>
             </div>
 
-            {templateUrl && (
-              <div className="space-y-4 pt-3 border-t border-slate-100 text-xs">
+            <div className="space-y-4">
+              {/* Type de papier (2 choix épurés : Page Blanche ou Modèle Personnalisé) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPaperType("blank_pure")}
+                  className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                    paperType === "blank_pure"
+                      ? "bg-slate-900 border-slate-900 text-white shadow-xs"
+                      : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold">Page Blanche Sans En-tête</span>
+                    <span className="material-symbols-outlined text-[18px]">
+                      {paperType === "blank_pure" ? "radio_button_checked" : "radio_button_unchecked"}
+                    </span>
+                  </div>
+                  <p className={`text-[11px] mt-1 leading-snug ${
+                    paperType === "blank_pure" ? "text-slate-300" : "text-slate-500"
+                  }`}>
+                    Feuille complètement blanche. Seuls les éléments cochés ci-dessous sont imprimés à la position choisie.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPaperType("custom_template")}
+                  className={`p-3.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                    paperType === "custom_template"
+                      ? "bg-slate-900 border-slate-900 text-white shadow-xs"
+                      : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold">Mon Modèle Personnalisé</span>
+                    <span className="material-symbols-outlined text-[18px]">
+                      {paperType === "custom_template" ? "radio_button_checked" : "radio_button_unchecked"}
+                    </span>
+                  </div>
+                  <p className={`text-[11px] mt-1 leading-snug ${
+                    paperType === "custom_template" ? "text-slate-300" : "text-slate-500"
+                  }`}>
+                    Importez votre propre modèle (Photo ou PDF) et positionnez le texte dessus.
+                  </p>
+                </button>
+              </div>
+
+              {/* Format papier (compact) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-xs font-bold text-slate-800">Format du papier</span>
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPaperSize("a5")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      paperSize === "a5"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    A5 (148 × 210 mm)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaperSize("a4")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      paperSize === "a4"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    A4 (210 × 297 mm)
+                  </button>
+                </div>
+              </div>
+
+              {/* Sélection complète des informations d'examen à afficher */}
+              <div className="pt-3.5 border-t border-slate-100 space-y-2.5">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900">
+                    Informations de l&apos;examen &amp; de l&apos;ordonnance à afficher
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Choisissez librement les éléments de la consultation à imprimer sur l&apos;ordonnance.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {[
+                    { key: "showPatientInfo" as const, label: "Nom, prénom & âge du patient" },
+                    { key: "showDateCity" as const, label: "Ville et date du jour" },
+                    { key: "showVitals" as const, label: "Constantes vitales & IMC" },
+                    { key: "showSymptoms" as const, label: "Motif & Symptômes" },
+                    { key: "showDiagnosis" as const, label: "Diagnostic & Examen clinique" },
+                    { key: "showMedicines" as const, label: "Médicaments & posologies" },
+                    { key: "showBiologicalTests" as const, label: "Bilans biologiques prescrits" },
+                    { key: "showRadiologicalTests" as const, label: "Examens radiologiques prescrits" },
+                    { key: "showNotes" as const, label: "Instructions & Conseils au patient" },
+                    { key: "showSignatureBox" as const, label: "Zone Signature / Cachet" },
+                  ].map((opt) => (
+                    <label
+                      key={opt.key}
+                      className={`px-3 py-2.5 rounded-xl border flex items-center gap-2.5 cursor-pointer select-none transition ${
+                        printOptions[opt.key]
+                          ? "bg-slate-50 border-slate-300 text-slate-900"
+                          : "bg-white border-slate-200 text-slate-500 hover:bg-slate-50/50"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(printOptions[opt.key])}
+                        onChange={(e) =>
+                          setPrintOptions({ ...printOptions, [opt.key]: e.target.checked })
+                        }
+                        className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
+                      />
+                      <span className="text-xs font-medium">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-5 bg-white p-5 rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(16,24,40,0.04)] space-y-5">
+            {paperType === "custom_template" && (
+              <>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Importer votre modèle</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Photo PNG/JPG ou PDF de votre papier à en-tête.
+                  </p>
+                </div>
+
+                <div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,application/pdf"
+                    onChange={handleFileSelect}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isConvertingFile}
+                    className="w-full p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 hover:bg-slate-100/70 transition flex flex-col items-center justify-center gap-1 text-center cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-xl text-slate-500">
+                      {isConvertingFile ? "hourglass_top" : "upload_file"}
+                    </span>
+                    <p className="text-xs font-semibold text-slate-900">
+                      {isConvertingFile
+                        ? "Conversion en cours..."
+                        : templateUrl
+                        ? "Remplacer le fichier (Photo ou PDF)"
+                        : "Choisir une photo ou un PDF"}
+                    </p>
+                    {templateName && (
+                      <p className="text-[11px] text-slate-500 truncate max-w-full">{templateName}</p>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+
+            <div className="space-y-4 pt-3 border-t border-slate-100 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="font-semibold text-slate-800 block">Positionnement libre</span>
+                  <span className="text-[11px] text-slate-500">
+                    {templateUrl
+                      ? "Ajustez l'emplacement du texte sur votre modèle importé"
+                      : "Ajustez librement l'emplacement sur votre feuille (page blanche / pré-imprimée)"}
+                  </span>
+                </div>
+              </div>
+
+              {templateUrl && (
                 <div className="flex items-center justify-between">
-                  <span className="font-medium text-slate-700">Format papier</span>
+                  <span className="font-medium text-slate-700">Format papier du modèle</span>
                   <div className="flex gap-1.5">
                     {(["A4", "A5"] as const).map((fmt) => (
                       <button
@@ -1155,18 +1641,19 @@ export default function SettingsClient({
                     ))}
                   </div>
                 </div>
+              )}
 
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="font-medium text-slate-700">Afficher patient & date</span>
-                  <input
-                    type="checkbox"
-                    checked={layout.showPatientInfo}
-                    onChange={(e) =>
-                      setLayout((l) => ({ ...l, showPatientInfo: e.target.checked }))
-                    }
-                    className="w-4 h-4 rounded text-slate-900"
-                  />
-                </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="font-medium text-slate-700">Afficher patient & date</span>
+                <input
+                  type="checkbox"
+                  checked={layout.showPatientInfo}
+                  onChange={(e) =>
+                    setLayout((l) => ({ ...l, showPatientInfo: e.target.checked }))
+                  }
+                  className="w-4 h-4 rounded text-slate-900"
+                />
+              </label>
 
                 {layout.showPatientInfo && (
                   <div className="grid grid-cols-2 gap-3 pt-1">
@@ -1276,7 +1763,6 @@ export default function SettingsClient({
                   </div>
                 </div>
               </div>
-            )}
 
             <div className="space-y-2 pt-2">
               <button
@@ -1285,7 +1771,7 @@ export default function SettingsClient({
                 disabled={isLoading}
                 className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition cursor-pointer disabled:opacity-60"
               >
-                {isLoading ? "Enregistrement..." : "Enregistrer ce template"}
+                {isLoading ? "Enregistrement..." : templateUrl ? "Enregistrer ce template" : "Enregistrer ce positionnement"}
               </button>
 
               {templateUrl && (
@@ -1315,12 +1801,18 @@ export default function SettingsClient({
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">Aperçu en direct</h3>
               <span className="text-xs text-slate-500">
-                {templateUrl ? `Format ${layout.paperSize}` : "Modèle standard"}
+                {paperType === "custom_template"
+                  ? `Modèle personnalisé (${paperSize.toUpperCase()})`
+                  : `Page blanche (${paperSize.toUpperCase()})`}
               </span>
             </div>
 
-            {templateUrl ? (
-              <div className="w-full max-w-[460px] mx-auto relative rounded-lg border border-slate-300 shadow-sm overflow-hidden bg-white aspect-[210/297]">
+            {paperType === "custom_template" && templateUrl ? (
+              <div
+                className={`w-full max-w-[460px] mx-auto relative rounded-lg border border-slate-300 shadow-sm overflow-hidden bg-white ${
+                  layout.paperSize === "A4" ? "aspect-[210/297]" : "aspect-[148/210]"
+                }`}
+              >
                 <img
                   src={templateUrl}
                   alt="Aperçu du modèle d'ordonnance"
@@ -1390,14 +1882,676 @@ export default function SettingsClient({
                 </div>
               </div>
             ) : (
-              <div className="py-16 px-6 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-center">
-                <p className="text-sm font-medium text-slate-700">Aucun modèle personnalisé importé</p>
-                <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-                  Par défaut, MonCabinet utilise une ordonnance officielle propre avec les coordonnées de votre cabinet. Importez une photo ou un PDF à gauche pour utiliser votre propre modèle.
-                </p>
+              <div
+                className={`w-full max-w-[460px] mx-auto relative rounded-lg border border-slate-300 shadow-sm overflow-hidden bg-white ${
+                  paperSize === "a4" ? "aspect-[210/297]" : "aspect-[148/210]"
+                }`}
+              >
+                {paperType === "custom_template" && !templateUrl && (
+                  <div className="absolute inset-x-0 top-0 h-[15%] bg-slate-50/80 border-b border-dashed border-slate-300 flex items-center justify-center pointer-events-none">
+                    <span className="text-[10px] font-medium text-slate-400">
+                      Importez votre modèle à gauche pour le voir en arrière-plan
+                    </span>
+                  </div>
+                )}
+
+                {layout.showPatientInfo && (printOptions.showPatientInfo || printOptions.showDateCity) && (
+                  <div
+                    className="absolute z-10 text-slate-900 pointer-events-none border border-dashed border-sky-300/80 bg-sky-50/20 rounded px-1.5 py-0.5"
+                    style={{
+                      top: `${layout.patientTop}%`,
+                      left: `${layout.patientLeft}%`,
+                      right: `${layout.medsRight}%`,
+                    }}
+                  >
+                    {printOptions.showPatientInfo && (
+                      <p
+                        className="font-bold uppercase leading-tight"
+                        style={{ fontSize: `${Math.max(8, layout.fontSize * 0.68)}px` }}
+                      >
+                        Patient(e) : BENALI AHMED (42 ans)
+                      </p>
+                    )}
+                    {printOptions.showDateCity && (
+                      <p
+                        className="text-slate-700"
+                        style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                      >
+                        {initialSettings.city || "Ville"}, le {demoDateStr}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  className="absolute z-10 space-y-2 text-slate-900 pointer-events-none border border-dashed border-emerald-300/80 bg-emerald-50/15 rounded p-1.5"
+                  style={{
+                    top: `${layout.medsTop}%`,
+                    left: `${layout.medsLeft}%`,
+                    right: `${layout.medsRight}%`,
+                  }}
+                >
+                  {printOptions.showVitals && (
+                    <p
+                      className="text-slate-700 pb-1 border-b border-slate-200"
+                      style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                    >
+                      <span className="font-semibold uppercase">Constantes : </span>TA 12/8 • 37.0°C • 70 kg • IMC 22.8
+                    </p>
+                  )}
+
+                  {printOptions.showSymptoms && (
+                    <p
+                      className="text-slate-700 pb-1 border-b border-slate-200"
+                      style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                    >
+                      <span className="font-semibold uppercase">Motif : </span>Fièvre et céphalées depuis 48h
+                    </p>
+                  )}
+
+                  {printOptions.showDiagnosis && (
+                    <p
+                      className="text-slate-700 pb-1 border-b border-slate-200"
+                      style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                    >
+                      <span className="font-semibold uppercase">Diagnostic : </span>Angine aiguë
+                    </p>
+                  )}
+
+                  {printOptions.showMedicines && (
+                    <>
+                      <div>
+                        <p
+                          className="font-bold uppercase leading-snug"
+                          style={{ fontSize: `${Math.max(8, (layout.fontSize + 1) * 0.68)}px` }}
+                        >
+                          01. AMOXICILLINE 1G CP
+                        </p>
+                        <p
+                          className="italic text-slate-700 pl-2 border-l border-slate-400"
+                          style={{ fontSize: `${Math.max(7, (layout.fontSize - 1) * 0.68)}px` }}
+                        >
+                          1 comprimé matin et soir pendant 7 jours
+                        </p>
+                      </div>
+                      <div>
+                        <p
+                          className="font-bold uppercase leading-snug"
+                          style={{ fontSize: `${Math.max(8, (layout.fontSize + 1) * 0.68)}px` }}
+                        >
+                          02. DOLIPRANE 1000MG CP
+                        </p>
+                        <p
+                          className="italic text-slate-700 pl-2 border-l border-slate-400"
+                          style={{ fontSize: `${Math.max(7, (layout.fontSize - 1) * 0.68)}px` }}
+                        >
+                          1 comprimé en cas de douleur ou fièvre
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {printOptions.showBiologicalTests && (
+                    <div className="pt-1 border-t border-slate-200">
+                      <p
+                        className="font-bold uppercase text-slate-600"
+                        style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                      >
+                        Bilan Biologique
+                      </p>
+                      <p
+                        className="text-slate-800"
+                        style={{ fontSize: `${Math.max(7, (layout.fontSize - 1) * 0.68)}px` }}
+                      >
+                        - NFS, CRP, Glycémie à jeun
+                      </p>
+                    </div>
+                  )}
+
+                  {printOptions.showRadiologicalTests && (
+                    <div className="pt-1 border-t border-slate-200">
+                      <p
+                        className="font-bold uppercase text-slate-600"
+                        style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                      >
+                        Examens Radiologiques
+                      </p>
+                      <p
+                        className="text-slate-800"
+                        style={{ fontSize: `${Math.max(7, (layout.fontSize - 1) * 0.68)}px` }}
+                      >
+                        - Radiographie thoracique (Face)
+                      </p>
+                    </div>
+                  )}
+
+                  {printOptions.showNotes && (
+                    <p
+                      className="italic text-slate-600 pt-1"
+                      style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                    >
+                      Consignes : Repos 48h et bonne hydratation.
+                    </p>
+                  )}
+
+                  {printOptions.showSignatureBox && (
+                    <div className="pt-3 text-right">
+                      <span
+                        className="font-semibold text-slate-700 border-t border-slate-300 pt-1 px-2"
+                        style={{ fontSize: `${Math.max(7, (layout.fontSize - 2) * 0.68)}px` }}
+                      >
+                        Signature & Cachet
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
+        </div>
+      </div>
+      )}
+
+      {/* ============================================================
+          ONGLET CONFIDENTIALITÉ SECRÉTARIAT (RÉSERVÉ AU MÉDECIN)
+         ============================================================ */}
+      {activeTab === "privacy" && isDoctor && (
+        <div className="max-w-3xl space-y-5">
+          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-2xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <span className="material-symbols-outlined text-[20px]">security</span>
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                    Confidentialité & Visibilité Secrétariat
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Sélectionnez les sections du dossier médical visibles et modifiables par l'assistante à l'accueil.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSavePrivacySettings}
+                disabled={isSavingPrivacy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50 shrink-0"
+              >
+                <span>{isSavingPrivacy ? "Enregistrement..." : "Enregistrer les autorisations"}</span>
+                <span className="material-symbols-outlined text-[15px]">check</span>
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {[
+                {
+                  key: "showVitals",
+                  title: "Constantes vitales (Tension, Pouls, Température, Poids, Taille, IMC)",
+                  desc: "Permet à l'assistante de mesurer, renseigner et consulter les constantes du patient lors de son arrivée en salle d'attente.",
+                  icon: "vital_signs",
+                },
+                {
+                  key: "showAntecedentsAllergies",
+                  title: "Antécédents médicaux & Allergies connues",
+                  desc: "Affiche les alertes d'allergies majeures et antécédents médicaux sur la fiche d'accueil pour vigilance préalable.",
+                  icon: "medical_information",
+                },
+                {
+                  key: "showMedicalNotesDiagnosis",
+                  title: "Motifs de consultation & Diagnostics cliniques",
+                  desc: "Donne accès aux observations et diagnostics formulés par le médecin. À désactiver pour un secret médical strict.",
+                  icon: "clinical_notes",
+                },
+                {
+                  key: "showPrescriptionsAndTests",
+                  title: "Médicaments prescrits & Bilans ordonnés",
+                  desc: "Autorise le secrétariat à voir la liste des médicaments prescrits et les examens biologiques / radiologiques demandés.",
+                  icon: "prescriptions",
+                },
+                {
+                  key: "showFullHistory",
+                  title: "Historique complet des anciennes consultations",
+                  desc: "Permet à l'assistante de parcourir l'historique rétrospectif de l'ensemble des visites passées de chaque patient.",
+                  icon: "history",
+                },
+              ].map((item) => (
+                <label
+                  key={item.key}
+                  className={`p-4 rounded-xl border flex items-start gap-3.5 transition cursor-pointer select-none ${
+                    (secPermissions as any)[item.key]
+                      ? "bg-slate-50/80 border-slate-300"
+                      : "bg-white border-slate-200 hover:bg-slate-50/50"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={(secPermissions as any)[item.key]}
+                    onChange={(e) =>
+                      setSecPermissions({ ...secPermissions, [item.key]: e.target.checked })
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="material-symbols-outlined text-[16px] text-slate-600">
+                        {item.icon}
+                      </span>
+                      <h4 className="text-xs font-bold text-slate-900">{item.title}</h4>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">{item.desc}</p>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                      (secPermissions as any)[item.key]
+                        ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                        : "bg-slate-100 text-slate-600 border border-slate-200"
+                    }`}
+                  >
+                    {(secPermissions as any)[item.key] ? "Visible" : "Masqué"}
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 space-y-3">
+              <div>
+                <h3 className="text-xs font-bold text-slate-900">
+                  Pages &amp; Sections visibles dans le menu Secrétariat
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Choisissez les onglets accessibles dans la barre latérale de votre assistante.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {[
+                  { key: "canAccessQueue", label: "Salle d'attente", icon: "groups" },
+                  { key: "canAccessPayments", label: "Encaissements", icon: "payments" },
+                  { key: "canAccessAppointments", label: "Rendez-vous", icon: "calendar_month" },
+                  { key: "canAccessDirectory", label: "Annuaire Patients / Dossiers", icon: "group" },
+                  { key: "canAccessStats", label: "Statistiques", icon: "bar_chart" },
+                  { key: "canAccessSettings", label: "Paramètres", icon: "tune" },
+                ].map((navItem) => (
+                  <label
+                    key={navItem.key}
+                    className={`p-3 rounded-xl border flex items-center gap-2.5 transition cursor-pointer select-none ${
+                      (secPermissions as any)[navItem.key]
+                        ? "bg-slate-50/80 border-slate-300 text-slate-900"
+                        : "bg-white border-slate-200 text-slate-500 hover:bg-slate-50/50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={(secPermissions as any)[navItem.key]}
+                      onChange={(e) =>
+                        setSecPermissions({ ...secPermissions, [navItem.key]: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
+                    />
+                    <span className="material-symbols-outlined text-[16px] text-slate-600">
+                      {navItem.icon}
+                    </span>
+                    <span className="text-xs font-semibold flex-1">{navItem.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+              <span className="material-symbols-outlined text-amber-700 text-[18px] shrink-0 mt-0.5">
+                verified_user
+              </span>
+              <p className="leading-relaxed">
+                <strong>Garantie du secret médical :</strong> Les sections décochées seront immédiatement masquées sur les écrans de votre secrétaire (accueil, salle d'attente et consultation des fiches patients).
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================
+          ONGLET MÉDECIN REMPLAÇANT (VACANCES & DÉLÉGATION TEMPORAIRE)
+         ============================================================ */}
+      {activeTab === "substitute" && isDoctor && (
+        <div className="max-w-3xl space-y-5">
+          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-2xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-700 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <span className="material-symbols-outlined text-[20px]">badge</span>
+                </div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                    Accès Médecin Remplaçant (Vacances & Absence)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Créez un accès temporaire avec période de validité pour votre médecin remplaçant.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveSubstitute}
+                disabled={isSavingSub}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50 shrink-0"
+              >
+                <span>{isSavingSub ? "Enregistrement..." : "Enregistrer les accès"}</span>
+                <span className="material-symbols-outlined text-[15px]">check</span>
+              </button>
+            </div>
+
+            {/* Carte récapitulative du remplaçant enregistré */}
+            {hasSavedSubstitute && subEmail && (
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-bold uppercase shrink-0">
+                    {(subName || subEmail).slice(0, 2)}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-xs font-bold text-slate-900">
+                        {subName || "Médecin remplaçant"}
+                      </p>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          !subEnabled
+                            ? "bg-slate-200 text-slate-700"
+                            : subStartDate && new Date() < new Date(subStartDate + "T00:00:00")
+                            ? "bg-amber-100 text-amber-800"
+                            : subEndDate && new Date() > new Date(subEndDate + "T23:59:59")
+                            ? "bg-rose-100 text-rose-700"
+                            : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        {!subEnabled
+                          ? "Désactivé"
+                          : subStartDate && new Date() < new Date(subStartDate + "T00:00:00")
+                          ? `Programmé (verrouillé jusqu'au ${new Date(subStartDate).toLocaleDateString("fr-FR")})`
+                          : subEndDate && new Date() > new Date(subEndDate + "T23:59:59")
+                          ? "Expiré"
+                          : "Actif"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      {subEmail}
+                      {subStartDate && subEndDate
+                        ? ` • Du ${new Date(subStartDate).toLocaleDateString("fr-FR")} au ${new Date(subEndDate).toLocaleDateString("fr-FR")}`
+                        : ""}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg self-start sm:self-center">
+                  Enregistré
+                </span>
+              </div>
+            )}
+
+            {/* Bouton / Case d'activation */}
+            <label
+              className={`p-4 rounded-xl border flex items-center justify-between gap-4 transition cursor-pointer select-none ${
+                subEnabled
+                  ? "bg-emerald-50/70 border-emerald-300"
+                  : "bg-slate-50/80 border-slate-200 hover:bg-slate-100/70"
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <input
+                  type="checkbox"
+                  checked={subEnabled}
+                  onChange={(e) => setSubEnabled(e.target.checked)}
+                  className="mt-1 w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-0 cursor-pointer"
+                />
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900">
+                    Activer le mode Médecin Remplaçant
+                  </h3>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    En cochant cette option, votre remplaçant pourra se connecter uniquement entre les dates choisies ci-dessous.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0 ${
+                  subEnabled
+                    ? "bg-emerald-700 text-white"
+                    : "bg-slate-200 text-slate-600"
+                }`}
+              >
+                {subEnabled ? "Activé" : "Désactivé"}
+              </span>
+            </label>
+
+            {/* Période et Identifiants */}
+            <div className={`space-y-4 transition-opacity ${!subEnabled ? "opacity-60" : ""}`}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Date de début du remplacement <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={subStartDate}
+                    onChange={(e) => setSubStartDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Date de fin (expiration automatique) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={subEndDate}
+                    onChange={(e) => setSubEndDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Nom du remplaçant
+                  </label>
+                  <input
+                    type="text"
+                    value={subName}
+                    onChange={(e) => setSubName(e.target.value)}
+                    placeholder="Ex: Dr. Karim Bennani"
+                    className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Nouvel email de connexion <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="email"
+                    value={subEmail}
+                    onChange={(e) => setSubEmail(e.target.value)}
+                    placeholder="remplacant@cabinet.ma"
+                    className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Mot de passe {initialSubstitute?.hasExistingAccount ? "(laisser vide si inchangé)" : "*"}
+                  </label>
+                  <input
+                    type="password"
+                    value={subPassword}
+                    onChange={(e) => setSubPassword(e.target.value)}
+                    placeholder="Minimum 6 caractères"
+                    className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Droits d'accès du remplaçant */}
+              <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                <h3 className="text-xs font-bold text-slate-900">
+                  Sections autorisées pour le médecin remplaçant
+                </h3>
+                {[
+                  {
+                    key: "canConsult" as const,
+                    title: "File d'attente et réalisation des consultations",
+                    desc: "Permet d'appeler les patients, rédiger ordonnances/bilans et clôturer les visites.",
+                  },
+                  {
+                    key: "canViewHistory" as const,
+                    title: "Historique complet des anciens dossiers du cabinet",
+                    desc: "Si décoché, le remplaçant ne voit que les consultations qu'il a lui-même réalisées.",
+                  },
+                  {
+                    key: "canViewStats" as const,
+                    title: "Statistiques et chiffres financiers du cabinet",
+                    desc: "Autorise l'accès aux graphiques de fréquentation et de recettes.",
+                  },
+                  {
+                    key: "canEditPatientClinical" as const,
+                    title: "Modification des antécédents, allergies et pathologies",
+                    desc: "Autorise la mise à jour du terrain clinique permanent des patients.",
+                  },
+                ].map((perm) => (
+                  <label
+                    key={perm.key}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 flex items-start gap-3 cursor-pointer select-none"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={subPerms[perm.key]}
+                      onChange={(e) =>
+                        setSubPerms({ ...subPerms, [perm.key]: e.target.checked })
+                      }
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
+                    />
+                    <div className="flex-1">
+                      <p className="text-xs font-bold text-slate-900">{perm.title}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{perm.desc}</p>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Bilan d'activité du Médecin Remplaçant */}
+          {hasSavedSubstitute && (
+            <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Bilan d&apos;activité du remplaçant
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Récapitulatif des consultations réalisées par {subName || "votre remplaçant"} pendant sa période de remplacement.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadSubstituteReport}
+                  disabled={isLoadingSubReport}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer disabled:opacity-50 self-start sm:self-auto"
+                >
+                  <span className="material-symbols-outlined text-[15px]">refresh</span>
+                  <span>{isLoadingSubReport ? "Chargement..." : "Actualiser le bilan"}</span>
+                </button>
+              </div>
+
+              {isLoadingSubReport && !subReport ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  Chargement du bilan en cours...
+                </div>
+              ) : !subReport || subReport.totalConsultations === 0 ? (
+                <div className="py-8 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50">
+                  <p className="text-xs font-semibold text-slate-700">
+                    Aucune consultation réalisée par le remplaçant pour le moment
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Dès qu&apos;il clôturera des visites, son bilan détaillé (nombre de patients, honoraires, encaissements) apparaîtra ici.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase">Consultations</span>
+                      <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums">
+                        {subReport.totalConsultations}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase">Total facturé</span>
+                      <p className="text-lg font-bold text-slate-900 mt-0.5 tabular-nums">
+                        {subReport.totalBilled.toLocaleString("fr-FR")} DH
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                      <span className="text-[10px] font-bold text-emerald-700 uppercase">Encaissé</span>
+                      <p className="text-lg font-bold text-emerald-800 mt-0.5 tabular-nums">
+                        {subReport.totalPaid.toLocaleString("fr-FR")} DH
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80">
+                      <span className="text-[10px] font-bold text-amber-700 uppercase">En attente</span>
+                      <p className="text-lg font-bold text-amber-800 mt-0.5 tabular-nums">
+                        {subReport.totalPending.toLocaleString("fr-FR")} DH
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-slate-200/90">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600">
+                        <tr>
+                          <th className="py-2.5 px-3">Date</th>
+                          <th className="py-2.5 px-3">Patient</th>
+                          <th className="py-2.5 px-3">Motif</th>
+                          <th className="py-2.5 px-3">Règlement</th>
+                          <th className="py-2.5 px-3 text-right">Montant</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {subReport.items.map((item) => (
+                          <tr key={item.visitId} className="hover:bg-slate-50/60">
+                            <td className="py-2.5 px-3 text-slate-500 tabular-nums whitespace-nowrap">
+                              {new Date(item.date).toLocaleDateString("fr-FR", {
+                                day: "2-digit",
+                                month: "2-digit",
+                                year: "numeric",
+                              })}
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">
+                              {item.patientName}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600">{item.disease}</td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  item.paymentStatus === "paid"
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : "bg-amber-50 text-amber-700"
+                                }`}
+                              >
+                                {item.paymentStatus === "paid" ? "Payé" : "En attente"}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-semibold text-slate-900 tabular-nums">
+                              {item.amount.toLocaleString("fr-FR")} DH
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 

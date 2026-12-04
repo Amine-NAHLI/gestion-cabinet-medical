@@ -7,24 +7,33 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { revalidatePath } from "next/cache";
+import { getClinicActor } from "@/lib/clinicActor";
+
+async function getCommunityDoctor() {
+  const actor = await getClinicActor();
+  return actor?.role === "doctor" && !actor.isSubstitute ? actor : null;
+}
+
+async function isCommunityMember(clinicId: number) {
+  const [clinic] = await db.select({ member: clinics.isCommunityMember })
+    .from(clinics).where(eq(clinics.id, clinicId)).limit(1);
+  return clinic?.member === true;
+}
 
 export async function getCommunityData() {
-  const session = await getServerSession(authOptions);
-  if (!session) return null;
-
-  const userSession = session.user as { id?: string; role?: string };
-  if (userSession.role !== "doctor") {
+  const actor = await getCommunityDoctor();
+  if (!actor) {
     return {
       isDoctor: false,
       isMember: false,
-      error: "Espace réservé exclusivement aux médecins.",
+      error: "Espace réservé exclusivement aux médecins titulaires.",
       posts: [],
       confreres: [],
     };
   }
 
-  const currentDoctorId = parseInt(userSession.id || "0");
-  const clinicId = await getTenantClinicId();
+  const currentDoctorId = actor.id;
+  const clinicId = actor.clinicId;
 
   // 1. Vérifier si la clinique a activé la communauté
   const [clinic] = await db
@@ -70,6 +79,7 @@ export async function getCommunityData() {
     .where(
       and(
         eq(users.role, "doctor"),
+        eq(users.isSubstitute, false),
         eq(clinics.isCommunityMember, true),
         ne(users.id, currentDoctorId)
       )
@@ -107,16 +117,13 @@ export async function createCommunityPost(data: {
   content: string;
   category: string;
 }) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const userSession = session.user as { id?: string; role?: string; name?: string };
-  if (userSession.role !== "doctor") {
+  const actor = await getCommunityDoctor();
+  if (!actor) {
     return { success: false, error: "Seuls les médecins peuvent publier." };
   }
 
-  const currentDoctorId = parseInt(userSession.id || "0");
-  const clinicId = await getTenantClinicId();
+  const currentDoctorId = actor.id;
+  const clinicId = actor.clinicId;
 
   const [clinic] = await db.select().from(clinics).where(eq(clinics.id, clinicId)).limit(1);
   const [doctor] = await db.select().from(users).where(eq(users.id, currentDoctorId)).limit(1);
@@ -150,15 +157,12 @@ export async function createCommunityPost(data: {
 }
 
 export async function deleteCommunityPost(postId: number) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const userSession = session.user as { id?: string; role?: string };
-  if (userSession.role !== "doctor") {
+  const actor = await getCommunityDoctor();
+  if (!actor) {
     return { success: false, error: "Seuls les médecins peuvent supprimer leurs publications." };
   }
 
-  const currentDoctorId = parseInt(userSession.id || "0");
+  const currentDoctorId = actor.id;
 
   const [post] = await db
     .select()
@@ -181,31 +185,29 @@ export async function deleteCommunityPost(postId: number) {
 }
 
 export async function getCommunityDirectMessages(otherDoctorId: number) {
-  const session = await getServerSession(authOptions);
-  if (!session) return [];
+  const actor = await getCommunityDoctor();
+  if (!actor || !await isCommunityMember(actor.clinicId)) return [];
+  const myId = actor.id;
 
-  const userSession = session.user as { id?: string; role?: string };
-  if (userSession.role !== "doctor") return [];
-
-  const myId = parseInt(userSession.id || "0");
-
-  const messages = await db
-    .select()
-    .from(communityMessages)
-    .where(
-      or(
-        and(
-          eq(communityMessages.senderDoctorId, myId),
-          eq(communityMessages.receiverDoctorId, otherDoctorId)
-        ),
-        and(
-          eq(communityMessages.senderDoctorId, otherDoctorId),
-          eq(communityMessages.receiverDoctorId, myId)
+  const messages = (
+    await db
+      .select()
+      .from(communityMessages)
+      .where(
+        or(
+          and(
+            eq(communityMessages.senderDoctorId, myId),
+            eq(communityMessages.receiverDoctorId, otherDoctorId)
+          ),
+          and(
+            eq(communityMessages.senderDoctorId, otherDoctorId),
+            eq(communityMessages.receiverDoctorId, myId)
+          )
         )
       )
-    )
-    .orderBy(asc(communityMessages.createdAt))
-    .limit(100);
+      .orderBy(desc(communityMessages.createdAt))
+      .limit(100)
+  ).reverse();
 
   // Marquer comme lus les messages reçus
   await db
@@ -231,18 +233,20 @@ export async function getCommunityDirectMessages(otherDoctorId: number) {
 }
 
 export async function sendCommunityDirectMessage(otherDoctorId: number, content: string) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const userSession = session.user as { id?: string; role?: string };
-  if (userSession.role !== "doctor") {
+  const actor = await getCommunityDoctor();
+  if (!actor || !await isCommunityMember(actor.clinicId)) {
     return { success: false, error: "Seuls les médecins peuvent échanger." };
   }
 
-  const myId = parseInt(userSession.id || "0");
+  const myId = actor.id;
   const cleanText = content.trim();
 
   if (!cleanText) return { success: false, error: "Message vide" };
+  const [recipient] = await db.select({ id: users.id }).from(users)
+    .innerJoin(clinics, eq(users.clinicId, clinics.id))
+    .where(and(eq(users.id, otherDoctorId), eq(users.role, "doctor"), eq(users.isSubstitute, false),
+      eq(users.status, "active"), eq(clinics.isCommunityMember, true))).limit(1);
+  if (!recipient || otherDoctorId === myId) return { success: false, error: "Destinataire non autorisé." };
 
   const [created] = await db
     .insert(communityMessages)
@@ -269,15 +273,12 @@ export async function sendCommunityDirectMessage(otherDoctorId: number, content:
 }
 
 export async function toggleCommunityMembership(enable: boolean) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
-
-  const userSession = session.user as { role?: string };
-  if (userSession.role !== "doctor") {
+  const actor = await getCommunityDoctor();
+  if (!actor) {
     return { success: false, error: "Réservé au médecin." };
   }
 
-  const clinicId = await getTenantClinicId();
+  const clinicId = actor.clinicId;
 
   await db
     .update(clinics)
@@ -290,11 +291,9 @@ export async function toggleCommunityMembership(enable: boolean) {
 
 // 5. Compter tous les messages non lus pour le médecin connecté
 export async function getUnreadChatCount(): Promise<number> {
-  const session = await getServerSession(authOptions);
-  if (!session) return 0;
-  const userSession = session.user as { id?: string; role?: string };
-  if (userSession.role !== "doctor") return 0;
-  const myId = parseInt(userSession.id || "0");
+  const actor = await getCommunityDoctor();
+  if (!actor || !await isCommunityMember(actor.clinicId)) return 0;
+  const myId = actor.id;
   if (!myId) return 0;
 
   try {
@@ -315,11 +314,8 @@ export async function getUnreadChatCount(): Promise<number> {
 
 // 6. Données complètes pour la messagerie WhatsApp-style
 export async function getChatOverviewData() {
-  const session = await getServerSession(authOptions);
-  if (!session) return null;
-
-  const userSession = session.user as { id?: string; role?: string };
-  if (userSession.role !== "doctor") {
+  const actor = await getCommunityDoctor();
+  if (!actor) {
     return {
       isDoctor: false,
       isMember: false,
@@ -329,8 +325,8 @@ export async function getChatOverviewData() {
     };
   }
 
-  const currentDoctorId = parseInt(userSession.id || "0");
-  const clinicId = await getTenantClinicId();
+  const currentDoctorId = actor.id;
+  const clinicId = actor.clinicId;
 
   const [clinic] = await db
     .select({ isCommunityMember: clinics.isCommunityMember })
@@ -366,6 +362,7 @@ export async function getChatOverviewData() {
     .where(
       and(
         eq(users.role, "doctor"),
+        eq(users.isSubstitute, false),
         eq(clinics.isCommunityMember, true),
         ne(users.id, currentDoctorId)
       )
@@ -443,10 +440,9 @@ export async function getChatOverviewData() {
 
 // 7. Marquer tous les messages d'un confrère comme lus à l'ouverture de sa conversation
 export async function markDoctorChatAsRead(doctorSenderId: number) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false };
-  const userSession = session.user as { id?: string };
-  const myId = parseInt(userSession.id || "0");
+  const actor = await getCommunityDoctor();
+  if (!actor || !await isCommunityMember(actor.clinicId)) return { success: false };
+  const myId = actor.id;
   if (!myId) return { success: false };
 
   await db

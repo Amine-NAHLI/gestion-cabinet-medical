@@ -14,8 +14,8 @@ export default async function ChatPage({
   const session = await getServerSession(authOptions);
   if (!session) redirect("/login");
 
-  const role = (session.user as { role?: string } | undefined)?.role;
-  if (role !== "doctor") {
+  const user = session.user as { role?: string; isSubstitute?: boolean } | undefined;
+  if (user?.role !== "doctor" || user?.isSubstitute) {
     redirect("/dashboard");
   }
 

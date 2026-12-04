@@ -2,7 +2,7 @@
 
 import { db } from "@/db";
 import { clinicMessages, clinics, users } from "@/db/schema";
-import { eq, and, desc, asc } from "drizzle-orm";
+import { eq, and, desc, asc, ne } from "drizzle-orm";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
@@ -29,13 +29,15 @@ export async function getInternalChatData() {
   const role = userSession.role || "assistant";
   const clinicId = await getTenantClinicId();
 
-  // 1. Récupérer les 80 derniers messages du cabinet
-  const messages = await db
-    .select()
-    .from(clinicMessages)
-    .where(eq(clinicMessages.clinicId, clinicId))
-    .orderBy(asc(clinicMessages.createdAt))
-    .limit(80);
+  // 1. Récupérer les 80 messages les plus récents du cabinet (dans l'ordre chronologique)
+  const messages = (
+    await db
+      .select()
+      .from(clinicMessages)
+      .where(eq(clinicMessages.clinicId, clinicId))
+      .orderBy(desc(clinicMessages.createdAt))
+      .limit(80)
+  ).reverse();
 
   // 2. Récupérer les raccourcis personnalisés du cabinet pour le rôle actuel
   const [clinic] = await db
@@ -127,13 +129,14 @@ export async function markInternalMessagesAsRead() {
   const role = userSession.role || "assistant";
   const clinicId = await getTenantClinicId();
 
-  // Marquer comme lus tous les messages reçus de l'autre rôle
+  // Marquer comme lus uniquement les messages reçus de l'autre rôle
   await db
     .update(clinicMessages)
     .set({ isRead: true })
     .where(
       and(
         eq(clinicMessages.clinicId, clinicId),
+        ne(clinicMessages.senderRole, role),
         eq(clinicMessages.isRead, false)
       )
     );

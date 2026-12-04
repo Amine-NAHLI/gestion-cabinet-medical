@@ -12,8 +12,8 @@ export default async function CommunityPage() {
     redirect("/login");
   }
 
-  const user = session.user as { role?: string };
-  if (user.role !== "doctor") {
+  const user = session.user as { role?: string; isSubstitute?: boolean };
+  if (user.role !== "doctor" || user.isSubstitute) {
     redirect("/dashboard");
   }
 

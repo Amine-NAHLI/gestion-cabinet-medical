@@ -1,16 +1,24 @@
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
+import { redirect } from "next/navigation";
 import { getClinicSettings } from "@/actions/settings";
 import { getPlatformSettings } from "@/actions/platform";
+import { getSubstituteSettings } from "@/actions/substitute";
 import SettingsClient from "./SettingsClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const session = await getServerSession(authOptions);
-  const role = (session?.user as { role?: string } | undefined)?.role || "assistant";
-  const settings = await getClinicSettings();
-  const platform = await getPlatformSettings();
+  const userSession = session?.user as { role?: string; isSubstitute?: boolean } | undefined;
+  const role = userSession?.role || "assistant";
+  const isSubstitute = Boolean(userSession?.isSubstitute);
+
+  const [settings, platform, substituteSettings] = await Promise.all([
+    getClinicSettings(),
+    getPlatformSettings(),
+    role === "doctor" && !isSubstitute ? getSubstituteSettings() : Promise.resolve(null),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -19,14 +27,18 @@ export default async function SettingsPage() {
           Paramètres
         </h1>
         <p className="text-slate-500 text-sm mt-0.5">
-          {role === "doctor"
-            ? "Coordonnées du cabinet, champs de la fiche consultation et modèle d'ordonnance."
-            : "Coordonnées du cabinet, mentions légales et tarif par défaut."}
+          {isSubstitute
+            ? "Sécurité de votre compte et modification de votre mot de passe."
+            : role === "doctor"
+            ? "Coordonnées du cabinet, champs de la fiche consultation, modèle d'ordonnance et sécurité."
+            : "Informations du cabinet et modification de votre mot de passe."}
         </p>
       </div>
 
       <SettingsClient
         role={role}
+        isSubstitute={isSubstitute}
+        initialSubstitute={substituteSettings}
         initialSettings={{
           clinicName: settings.clinicName,
           doctorName: settings.doctorName,
@@ -44,6 +56,10 @@ export default async function SettingsPage() {
           prescriptionTemplateUrl: settings.prescriptionTemplateUrl,
           prescriptionTemplateName: settings.prescriptionTemplateName,
           prescriptionTemplateLayout: settings.prescriptionTemplateLayout,
+          prescriptionPaperType: (settings as any).prescriptionPaperType || "with_header",
+          prescriptionPaperSize: (settings as any).prescriptionPaperSize || "a5",
+          prescriptionPrintOptions: (settings as any).prescriptionPrintOptions || null,
+          secretaryPermissions: (settings as any).secretaryPermissions || null,
           subscription: (settings as any).subscription || null,
           supportWhatsapp: platform.supportWhatsapp,
           supportWhatsappMessage: platform.supportWhatsappMessage,

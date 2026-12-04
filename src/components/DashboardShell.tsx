@@ -8,7 +8,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import RealtimeSync from "@/components/RealtimeSync";
 import InternalChatDrawer from "@/components/InternalChatDrawer";
 import AssistantOnboardingModal from "@/components/AssistantOnboardingModal";
-import DashboardTour from "@/components/DashboardTour";
+import UpdateAnnouncementModal from "@/components/UpdateAnnouncementModal";
 import { getUnreadChatCount } from "@/actions/community";
 import { getActiveNotifications, markNotificationsAsRead } from "@/actions/notifications";
 import { getActiveConsultation } from "@/actions/consultation";
@@ -31,12 +31,33 @@ interface DashboardShellProps {
   activeConsultation?: ActiveConsultationInfo | null;
   todayStr: string;
   plan?: string;
+  secretaryPermissions?: {
+    showVitals?: boolean;
+    showAntecedentsAllergies?: boolean;
+    showMedicalNotesDiagnosis?: boolean;
+    showPrescriptionsAndTests?: boolean;
+    showFullHistory?: boolean;
+    canAccessQueue?: boolean;
+    canAccessPayments?: boolean;
+    canAccessAppointments?: boolean;
+    canAccessDirectory?: boolean;
+    canAccessStats?: boolean;
+    canAccessSettings?: boolean;
+  } | null;
+  isSubstitute?: boolean;
+  substitutePermissions?: {
+    canConsult?: boolean;
+    canViewHistory?: boolean;
+    canViewStats?: boolean;
+    canEditPatientClinical?: boolean;
+  } | null;
+  substituteEndDate?: string | null;
+  showUpdateAnnouncement?: boolean;
   user?: {
     name?: string | null;
     email?: string | null;
     avatarUrl?: string | null;
     isOnboarded?: boolean;
-    hasSeenTour?: boolean;
   };
   children: React.ReactNode;
 }
@@ -51,6 +72,11 @@ export default function DashboardShell({
   activeConsultation = null,
   todayStr,
   plan = "pro",
+  secretaryPermissions,
+  isSubstitute = false,
+  substitutePermissions,
+  substituteEndDate,
+  showUpdateAnnouncement = false,
   user,
   children,
 }: DashboardShellProps) {
@@ -208,21 +234,35 @@ export default function DashboardShell({
     }
   };
 
+  const isAssistant = role === "assistant";
+  const canAssistantSeeQueue = !isAssistant || (secretaryPermissions?.canAccessQueue ?? true);
+  const canAssistantSeePayments = isAssistant && (secretaryPermissions?.canAccessPayments ?? true);
+  const canAssistantSeeAppointments = !isAssistant || (secretaryPermissions?.canAccessAppointments ?? true);
+  const canAssistantSeeDirectory = !isAssistant || (secretaryPermissions?.canAccessDirectory ?? true);
+  const canAssistantSeeStats = !isAssistant || (secretaryPermissions?.canAccessStats ?? true);
+  const canAssistantSeeSettings = !isAssistant || (secretaryPermissions?.canAccessSettings ?? true);
+
   const primaryItems = [
     { href: "/dashboard", label: "Tableau de bord", icon: "grid_view", exact: true, tourId: "dashboard" },
-    {
-      href: "/dashboard/queue",
-      label: "Salle d'attente",
-      icon: "groups",
-      exact: false,
-      tourId: "queue",
-      badgeCount: notifCounts.queue,
-    },
-    ...(role === "assistant"
+    ...(canAssistantSeeQueue
+      ? [
+          {
+            href: "/dashboard/queue",
+            label: "Salle d'attente",
+            icon: "groups",
+            exact: false,
+            tourId: "queue",
+            badgeCount: notifCounts.queue,
+          },
+        ]
+      : []),
+    ...(canAssistantSeePayments
       ? [{ href: "/dashboard/payments", label: "Encaissements", icon: "payments", exact: false, tourId: "payments" }]
       : []),
-    { href: "/dashboard/appointments", label: "Rendez-vous", icon: "calendar_month", exact: false, tourId: "appointments" },
-    ...(isDoctor
+    ...(canAssistantSeeAppointments
+      ? [{ href: "/dashboard/appointments", label: "Rendez-vous", icon: "calendar_month", exact: false, tourId: "appointments" }]
+      : []),
+    ...(isDoctor && !isSubstitute
       ? [
           {
             href: "/dashboard/community",
@@ -244,17 +284,36 @@ export default function DashboardShell({
       : []),
   ];
 
+  const canAssistantSeeHistory = secretaryPermissions?.showFullHistory ?? false;
+  const canSubstituteSeeStats = !isSubstitute || (substitutePermissions?.canViewStats ?? false);
+
   const secondaryItems = [
-    { href: "/dashboard/history", label: "Historique & Dossiers", icon: "history", exact: false, tourId: "history" },
-    {
-      href: "/dashboard/stats",
-      label: "Statistiques",
-      icon: "bar_chart",
-      exact: false,
-      tourId: "stats",
-      badgeText: plan === "standard" ? "PRO" : undefined,
-    },
-    { href: "/dashboard/settings", label: "Paramètres", icon: "tune", exact: false, tourId: "settings" },
+    ...(canAssistantSeeDirectory
+      ? [
+          {
+            href: "/dashboard/history",
+            label: role === "assistant" && !canAssistantSeeHistory ? "Annuaire Patients" : "Historique & Dossiers",
+            icon: role === "assistant" && !canAssistantSeeHistory ? "group" : "history",
+            exact: false,
+            tourId: "history",
+          },
+        ]
+      : []),
+    ...(canSubstituteSeeStats && canAssistantSeeStats
+      ? [
+          {
+            href: "/dashboard/stats",
+            label: "Statistiques",
+            icon: "bar_chart",
+            exact: false,
+            tourId: "stats",
+            badgeText: plan === "standard" ? "PRO" : undefined,
+          },
+        ]
+      : []),
+    ...(canAssistantSeeSettings
+      ? [{ href: "/dashboard/settings", label: "Paramètres", icon: "tune", exact: false, tourId: "settings" }]
+      : []),
   ];
 
   const userInitials = user?.name
@@ -422,7 +481,11 @@ export default function DashboardShell({
               {user?.name || (isDoctor ? "Médecin" : "Assistante")}
             </p>
             <p className="text-[11px] text-slate-500 truncate leading-tight">
-              {isDoctor ? "Médecin" : "Secrétariat"}
+              {isSubstitute
+                ? `Remplaçant${substituteEndDate ? ` · jusqu'au ${new Date(substituteEndDate).toLocaleDateString("fr-FR")}` : ""}`
+                : isDoctor
+                ? "Médecin"
+                : "Secrétariat"}
             </p>
           </div>
         </div>
@@ -443,18 +506,6 @@ export default function DashboardShell({
           )}
         </div>
       )}
-
-      <button
-        type="button"
-        onClick={() => window.dispatchEvent(new Event("moncabinet_start_tour"))}
-        title={!expanded ? "Visite guidée" : undefined}
-        className={`w-full flex items-center gap-2.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50/70 transition-colors font-medium text-[13px] cursor-pointer ${
-          expanded ? "px-2.5 py-2 justify-start" : "py-2 justify-center"
-        }`}
-      >
-        <span className="material-symbols-outlined text-[18px] shrink-0 text-emerald-600">help_outline</span>
-        {expanded && <span>Visite guidée</span>}
-      </button>
 
       <button
         type="button"
@@ -672,13 +723,10 @@ export default function DashboardShell({
         onClose={() => setAssistantModalOpen(false)}
       />
 
-      {/* Visite guidée / Product Tour interactif premier passage */}
-      <DashboardTour
+      {/* Annonce unique des nouveautés pour les utilisateurs existants */}
+      <UpdateAnnouncementModal
         role={role}
-        userEmail={user?.email}
-        hasSeenTour={user?.hasSeenTour}
-        sidebarOpen={sidebarOpen}
-        onEnsureSidebarOpen={() => setSidebarOpen(true)}
+        showInitially={showUpdateAnnouncement}
       />
     </div>
   );
