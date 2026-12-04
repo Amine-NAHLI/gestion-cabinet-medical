@@ -29,7 +29,7 @@ export async function ensureDatabaseSchema() {
       SELECT setval(pg_get_serial_sequence('clinics', 'id'), (SELECT COALESCE(MAX(id), 1) FROM clinics))
     `);
 
-    // 0.1 Onboarding Requests table (Doctor Registration & 6-digit OTP)
+    // 0.1 Onboarding Requests table (historical OTP columns retained for compatibility)
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS onboarding_requests (
         id SERIAL PRIMARY KEY,

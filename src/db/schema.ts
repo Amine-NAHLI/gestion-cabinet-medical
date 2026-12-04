@@ -1,4 +1,5 @@
-import { pgTable, text, serial, timestamp, integer, json, boolean, decimal } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, timestamp, integer, json, boolean, decimal, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // Clinics table (Multi-Tenancy)
 export const clinics = pgTable("clinics", {
@@ -37,10 +38,15 @@ export const users = pgTable("users", {
   isOnboarded: boolean("is_onboarded").default(false).notNull(), // A complété le parcours d'accueil
   notificationPreferences: json("notification_preferences"), // Préférences alertes & notifications
   status: text("status").notNull().default("active"), // 'active', 'suspended'
+  isSubstitute: boolean("is_substitute").default(false).notNull(), // Médecin remplaçant temporaire
+  substituteStartDate: timestamp("substitute_start_date"),
+  substituteEndDate: timestamp("substitute_end_date"),
+  substitutePermissions: json("substitute_permissions"), // { canConsult, canViewHistory, canViewStats, canEditPatientClinical }
+  hasSeenUpdateAnnouncement: boolean("has_seen_update_announcement").default(true).notNull(), // Annonce nouveautés (false pour utilisateurs existants avant MAJ)
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-// Onboarding Requests table (Doctor sign-up + 6-digit OTP with 5 min TTL)
+// Onboarding Requests table (activation exclusively by the superadmin)
 export const onboardingRequests = pgTable("onboarding_requests", {
   id: serial("id").primaryKey(),
   clinicName: text("clinic_name").notNull(),
@@ -57,10 +63,10 @@ export const onboardingRequests = pgTable("onboarding_requests", {
   assistantEmail: text("assistant_email"),
   assistantPassword: text("assistant_password"), // Hash bcrypt
   
-  otpCode: text("otp_code").notNull(), // Code 6 chiffres
-  expiresAt: timestamp("expires_at").notNull(), // Date.now() + 5 minutes
-  status: text("status").notNull().default("pending"), // 'pending', 'verified', 'approved', 'expired', 'rejected'
-  attempts: integer("attempts").default(0).notNull(), // Limité à 5 tentatives
+  otpCode: text("otp_code").notNull(), // Colonne historique, inutilisée
+  expiresAt: timestamp("expires_at").notNull(), // Colonne historique, inutilisée
+  status: text("status").notNull().default("pending"), // 'pending', 'approved', 'rejected' (+ anciens statuts)
+  attempts: integer("attempts").default(0).notNull(), // Colonne historique, inutilisée
   selectedPlan: text("selected_plan").default("pro"), // 'standard' | 'pro'
   selectedCycle: text("selected_cycle").default("monthly"), // 'monthly' | 'quarterly' | 'yearly'
   selectedPrice: integer("selected_price").default(250), // DH
@@ -85,6 +91,12 @@ export const clinicSettings = pgTable("clinic_settings", {
   prescriptionTemplateUrl: text("prescription_template_url"), // Uploaded photo/PDF rendered as data URL
   prescriptionTemplateName: text("prescription_template_name"), // Original file name
   prescriptionTemplateLayout: json("prescription_template_layout"), // Calibration coordinates & paper size
+  prescriptionPaperType: text("prescription_paper_type").default("with_header"), // 'with_header' | 'blank_pure' | 'preprinted'
+  prescriptionPaperSize: text("prescription_paper_size").default("a5"), // 'a5' | 'a4'
+  prescriptionPrintOptions: json("prescription_print_options"), // Choix des rubriques affichées sur l'ordonnance
+  secretaryPermissions: json("secretary_permissions"), // Contrôle d'affichage et confidentialité pour l'assistante
+  customPathologies: json("custom_pathologies"), // Pathologies personnalisées ajoutées par le médecin
+  customAdditionalActs: json("custom_additional_acts"), // Actes complémentaires mémorisés pour ce cabinet uniquement
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
@@ -96,6 +108,7 @@ export const patients = pgTable("patients", {
   lastName: text("last_name").notNull(),
   phone: text("phone").notNull(),
   age: integer("age").notNull(),
+  birthDate: text("birth_date"), // Date de naissance (YYYY-MM-DD) pour calcul automatique de l'âge
   mutuelle: text("mutuelle"), // CNSS, CNOPS, Saham, RMA, AXA, etc.
   cin: text("cin"), // Carte d'Identité Nationale (e.g. BE123456)
   gender: text("gender").default("M"), // 'M' | 'F'
@@ -103,7 +116,22 @@ export const patients = pgTable("patients", {
   allergies: text("allergies"), // e.g. Pénicilline, Aspirine, etc.
   antecedents: text("antecedents"), // e.g. Diabète type 2, HTA, Asthme, etc.
   address: text("address"),
+  city: text("city"), // Ville de résidence (e.g. Casablanca, Rabat, etc.)
+  hasCurrentMedication: boolean("has_current_medication").default(false), // Prend des médicaments actuellement ?
+  currentMedications: text("current_medications"), // Liste des traitements en cours
+  medicationPrescribedBy: text("medication_prescribed_by"), // Prescrit par qui (médecin traitant, spécialiste, automédication)
+  pathologies: json("pathologies"), // Liste des pathologies classées pour ce patient (ex: ['Diabète Type 2', 'HTA'])
   createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const patientDeletionAudit = pgTable("patient_deletion_audit", {
+  id: serial("id").primaryKey(),
+  clinicId: integer("clinic_id").notNull(),
+  patientId: integer("patient_id").notNull(),
+  patientName: text("patient_name").notNull(),
+  actorId: integer("actor_id").notNull(),
+  actorName: text("actor_name").notNull(),
+  deletedAt: timestamp("deleted_at").defaultNow().notNull(),
 });
 
 // Visits table (The core table for consultations & records)
@@ -112,8 +140,9 @@ export const visits = pgTable("visits", {
   clinicId: integer("clinic_id").references(() => clinics.id, { onDelete: "cascade" }),
   patientId: integer("patient_id").references(() => patients.id, { onDelete: "cascade" }).notNull(),
   date: timestamp("date").defaultNow().notNull(),
-  status: text("status").notNull().default("waiting"), // 'waiting', 'ready', 'consulting', 'finished', 'cancelled'
+  status: text("status").notNull().default("waiting"), // 'waiting', 'calling', 'ready', 'consulting', 'finished', 'cancelled'
   isAppointment: boolean("is_appointment").default(false).notNull(),
+  calledAt: timestamp("called_at"), // Horodatage de l'appel du patient par le médecin
   
   // Medical Info (filled by doctor)
   disease: text("disease"),
@@ -129,14 +158,30 @@ export const visits = pgTable("visits", {
   customData: json("custom_data"), // Custom doctor consultation fields snapshot
   documents: json("documents"), // Attached documents, lab reports, imaging, motifs/notes [{ id, title, type, fileUrl, fileName, notes, createdAt }]
   
-  // Financial Info (filled by doctor, received by assistant)
-  amountToPay: decimal("amount_to_pay", { precision: 10, scale: 2 }),
+  // Prescriptions paracliniques (Bilans biologiques & Examens radiologiques)
+  biologicalTests: json("biological_tests"), // Array of { id, name, category, instructions }
+  radiologicalTests: json("radiological_tests"), // Array of { id, name, modality, target, indication }
+
+  // Financial Info & Ventilation multi-actes
+  consultationFee: decimal("consultation_fee", { precision: 10, scale: 2 }),
+  consultationIsRefundable: boolean("consultation_is_refundable").default(true),
+  additionalActs: json("additional_acts"), // Array of { id, name, fee, isRefundable }
+  amountToPay: decimal("amount_to_pay", { precision: 10, scale: 2 }), // Total global consolidé
   paymentStatus: text("payment_status").notNull().default("pending"), // 'pending', 'paid'
   paymentMethod: text("payment_method").default("cash"), // 'cash', 'card', 'check', 'insurance', 'free'
   paidAt: timestamp("paid_at"),
   
+  // Traçabilité praticien / remplaçant
+  performedByUserId: integer("performed_by_user_id"),
+  performedByName: text("performed_by_name"),
+  isPerformedBySubstitute: boolean("is_performed_by_substitute").default(false).notNull(),
+
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (table) => [
+  uniqueIndex("visits_one_active_per_patient_idx")
+    .on(table.clinicId, table.patientId)
+    .where(sql`${table.status} IN ('waiting', 'calling', 'ready', 'consulting')`),
+]);
 
 // Prescriptions table
 export const prescriptions = pgTable("prescriptions", {
@@ -145,7 +190,7 @@ export const prescriptions = pgTable("prescriptions", {
   visitId: integer("visit_id").references(() => visits.id, { onDelete: "cascade" }).notNull(),
   medicines: json("medicines").notNull(), // Array of { name, instructions }
   createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+}, (table) => [uniqueIndex("prescriptions_one_per_visit_idx").on(table.visitId)]);
 
 // Appointments table (Future & Scheduled appointments)
 export const appointments = pgTable("appointments", {
@@ -218,4 +263,29 @@ export const platformSettings = pgTable("platform_settings", {
   supportEmail: text("support_email").default("contact@toncabinet.me").notNull(),
   supportPhone: text("support_phone").default("+212600000000"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+// Custom Clinical Tests table (Bilans Biologiques & Examens Radiologiques personnalisés par cabinet)
+export const customClinicalTests = pgTable("custom_clinical_tests", {
+  id: serial("id").primaryKey(),
+  clinicId: integer("clinic_id").references(() => clinics.id, { onDelete: "cascade" }),
+  type: text("type").notNull(), // 'biological' | 'radiological'
+  category: text("category"), // e.g. 'Hématologie', 'Biochimie', 'Échographie', 'Radiographie', etc.
+  name: text("name").notNull(),
+  defaultInstructions: text("default_instructions"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// Prescription Templates table (Protocoles types d'ordonnance réutilisables en un clic)
+export const prescriptionTemplates = pgTable("prescription_templates", {
+  id: serial("id").primaryKey(),
+  clinicId: integer("clinic_id").references(() => clinics.id, { onDelete: "cascade" }),
+  name: text("name").notNull(), // e.g. "Angine bactérienne", "Lombalgie aiguë", "HTA + Bilan"
+  disease: text("disease"), // Motif ou pathologie associée
+  diagnosis: text("diagnosis"), // Diagnostic type
+  medicines: json("medicines").notNull(), // Array of { name, instructions }
+  biologicalTests: json("biological_tests"), // Array of { name, category, instructions }
+  radiologicalTests: json("radiological_tests"), // Array of { name, modality, target, indication }
+  notes: text("notes"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
 });

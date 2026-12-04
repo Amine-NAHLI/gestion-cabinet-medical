@@ -37,7 +37,7 @@ async function resetDatabase() {
     console.log("⏳ 6/9 Suppression des configurations des cabinets...");
     await db.delete(clinicSettings);
 
-    console.log("⏳ 7/9 Suppression des demandes d'inscription & codes OTP...");
+    console.log("⏳ 7/9 Suppression des demandes d'inscription...");
     await db.delete(onboardingRequests);
 
     console.log("⏳ 8/9 Suppression de tous les utilisateurs (anciens comptes tests)...");
