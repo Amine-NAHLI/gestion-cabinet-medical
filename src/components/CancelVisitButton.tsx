@@ -31,7 +31,11 @@ export default function CancelVisitButton({
     }
     setLoading(true);
     try {
-      await cancelVisit(visitId);
+      const result = await cancelVisit(visitId);
+      if (!result.success) {
+        alert(result.error || "Annulation impossible.");
+        return;
+      }
       router.refresh();
     } finally {
       setLoading(false);

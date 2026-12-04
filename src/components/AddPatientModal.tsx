@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { addPatientAndVisit, searchPatients, createVisitForExistingPatient } from "@/actions/patients";
+import { calculateAgeFromBirthDate } from "@/lib/ageUtils";
 
 export default function AddPatientModal() {
   const router = useRouter();
@@ -16,6 +17,99 @@ export default function AddPatientModal() {
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [mutuelleChoice, setMutuelleChoice] = useState("");
   const [customMutuelle, setCustomMutuelle] = useState("");
+  const [birthDate, setBirthDate] = useState("");
+  const computedAge = calculateAgeFromBirthDate(birthDate);
+  const [city, setCity] = useState("");
+  const [hasCurrentMedication, setHasCurrentMedication] = useState(false);
+  const [currentMedications, setCurrentMedications] = useState("");
+  const [medicationPrescribedBy, setMedicationPrescribedBy] = useState("");
+
+  // Constantes accueil optionnelles
+  const [showVitals, setShowVitals] = useState(false);
+  const [bloodPressure, setBloodPressure] = useState("");
+  const [heartRate, setHeartRate] = useState("");
+  const [temperature, setTemperature] = useState("");
+  const [weight, setWeight] = useState("");
+  const [height, setHeight] = useState("");
+
+  // Pièces jointes accueil optionnelles
+  const [showDocs, setShowDocs] = useState(false);
+  const [docList, setDocList] = useState<any[]>([]);
+  const [newDocTitle, setNewDocTitle] = useState("");
+  const [newDocType, setNewDocType] = useState("biologie");
+  const [newDocNotes, setNewDocNotes] = useState("");
+  const [newDocFile, setNewDocFile] = useState<{
+    fileUrl: string;
+    fileName: string;
+    fileType: string;
+  } | null>(null);
+
+  // Dynamic IMC calculation
+  const weightNum = parseFloat(weight.replace(",", "."));
+  const heightNum = parseFloat(height.replace(",", "."));
+  let bmi: string | null = null;
+  if (weightNum > 0 && heightNum > 50) {
+    const heightInMeters = heightNum > 3 ? heightNum / 100 : heightNum;
+    const computed = weightNum / (heightInMeters * heightInMeters);
+    if (!isNaN(computed) && computed > 10 && computed < 80) {
+      bmi = computed.toFixed(1);
+    }
+  }
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      alert("Le fichier dépasse 10 Mo.");
+      return;
+    }
+    const inputEl = e.target;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const dataUrl = event.target?.result as string;
+      if (!dataUrl) return;
+      const autoTitle = newDocTitle.trim() || file.name.replace(/\.[^/.]+$/, "") || file.name;
+      setDocList((prev) => [
+        ...prev,
+        {
+          id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          title: autoTitle,
+          type: newDocType,
+          fileName: file.name,
+          fileUrl: dataUrl,
+          fileType: file.type,
+          notes: newDocNotes.trim() || null,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      setNewDocTitle("");
+      setNewDocNotes("");
+      setNewDocFile(null);
+      inputEl.value = "";
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAddDoc = () => {
+    if (!newDocTitle.trim()) return;
+    setDocList((prev) => [
+      ...prev,
+      {
+        id: `doc_${Date.now()}`,
+        title: newDocTitle.trim(),
+        type: newDocType,
+        fileName: newDocFile?.fileName || null,
+        fileUrl: newDocFile?.fileUrl || null,
+        fileType: newDocFile?.fileType || null,
+        notes: newDocNotes.trim() || null,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    setNewDocTitle("");
+    setNewDocType("biologie");
+    setNewDocNotes("");
+    setNewDocFile(null);
+  };
 
   // Recherche dynamique des patients existants
   async function handleSearch(query: string) {
@@ -35,15 +129,46 @@ export default function AddPatientModal() {
     }
   }
 
+  const resetModalState = () => {
+    setSearchQuery("");
+    setSearchResults([]);
+    setFeedbackMsg(null);
+    setMutuelleChoice("");
+    setCustomMutuelle("");
+    setBirthDate("");
+    setCity("");
+    setHasCurrentMedication(false);
+    setCurrentMedications("");
+    setMedicationPrescribedBy("");
+    setShowVitals(false);
+    setBloodPressure("");
+    setHeartRate("");
+    setTemperature("");
+    setWeight("");
+    setHeight("");
+    setShowDocs(false);
+    setDocList([]);
+    setNewDocTitle("");
+    setNewDocType("biologie");
+    setNewDocNotes("");
+    setNewDocFile(null);
+  };
+
   // Admission d'un patient existant
   async function handleSelectExisting(patientId: number) {
     setIsLoading(true);
-    const res = await createVisitForExistingPatient(patientId);
+    const res = await createVisitForExistingPatient(patientId, {
+      bloodPressure: bloodPressure || null,
+      heartRate: heartRate ? parseInt(heartRate, 10) : null,
+      temperature: temperature || null,
+      weight: weight || null,
+      height: height || null,
+      documents: docList,
+    });
     setIsLoading(false);
     if (res.success) {
       setIsOpen(false);
-      setSearchQuery("");
-      setSearchResults([]);
+      resetModalState();
       router.refresh();
     } else {
       setFeedbackMsg(res.error || "Erreur");
@@ -59,8 +184,7 @@ export default function AddPatientModal() {
     setIsLoading(false);
     if (res.success) {
       setIsOpen(false);
-      setSearchQuery("");
-      setSearchResults([]);
+      resetModalState();
       router.refresh();
     } else {
       setFeedbackMsg(res.error || "Erreur");
@@ -237,6 +361,113 @@ export default function AddPatientModal() {
                       </p>
                     )}
                   </div>
+
+                  {/* Constantes & Pièces jointes optionnelles à l'admission d'un patient existant */}
+                  {searchResults.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 space-y-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setShowVitals((v) => !v)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer flex items-center gap-1"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">vital_signs</span>
+                        <span>{showVitals ? "Masquer constantes" : "+ Constantes (optionnel)"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowDocs((d) => !d)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer flex items-center gap-1"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">attach_file</span>
+                        <span>{showDocs ? "Masquer pièces" : `+ Pièce jointe (${docList.length})`}</span>
+                      </button>
+                    </div>
+
+                    {showVitals && (
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                        <input
+                          type="text"
+                          value={bloodPressure}
+                          onChange={(e) => setBloodPressure(e.target.value)}
+                          placeholder="Tension (12/8)"
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          type="number"
+                          value={heartRate}
+                          onChange={(e) => setHeartRate(e.target.value)}
+                          placeholder="Pouls (bpm)"
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          value={temperature}
+                          onChange={(e) => setTemperature(e.target.value)}
+                          placeholder="Temp (°C)"
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          value={weight}
+                          onChange={(e) => setWeight(e.target.value)}
+                          placeholder="Poids (kg)"
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          value={height}
+                          onChange={(e) => setHeight(e.target.value)}
+                          placeholder="Taille (cm)"
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        />
+                      </div>
+                    )}
+
+                    {showDocs && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={newDocTitle}
+                            onChange={(e) => setNewDocTitle(e.target.value)}
+                            placeholder="Titre du document (ex: Bilan NFS)"
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                          />
+                          <input
+                            type="file"
+                            accept="image/*,application/pdf"
+                            onChange={handleFileUpload}
+                            className="text-[11px] text-slate-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddDoc}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            Joindre
+                          </button>
+                        </div>
+                        {docList.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {docList.map((d) => (
+                              <span key={d.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px]">
+                                {d.title}
+                                <button
+                                  type="button"
+                                  onClick={() => setDocList((prev) => prev.filter((x) => x.id !== d.id))}
+                                  className="text-rose-500 font-bold ml-1 cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  )}
                 </div>
               )}
 
@@ -266,7 +497,7 @@ export default function AddPatientModal() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">Téléphone *</label>
                       <input 
@@ -278,14 +509,33 @@ export default function AddPatientModal() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Âge *</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-bold text-slate-700">Date de naissance *</label>
+                        {computedAge !== null && (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                            {computedAge} ans
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        type="date"
+                        name="birthDate"
+                        required
+                        max={new Date().toISOString().split("T")[0]}
+                        value={birthDate}
+                        onChange={(e) => setBirthDate(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition-all"
+                      />
+                      <input type="hidden" name="age" value={computedAge ?? ""} />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Ville</label>
                       <input 
-                        type="number" 
-                        name="age" 
-                        required 
-                        min="0"
-                        max="125"
-                        placeholder="Ex: 34"
+                        type="text" 
+                        name="city" 
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        placeholder="Ex: Casablanca" 
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition-all" 
                       />
                     </div>
@@ -391,6 +641,261 @@ export default function AddPatientModal() {
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition-all" 
                       />
                     </div>
+                  </div>
+
+                  {/* Traitements en cours */}
+                  <div className="p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-amber-700 text-base">medication</span>
+                        <span>Prend des médicaments actuellement ?</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setHasCurrentMedication(false)}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                            !hasCurrentMedication
+                              ? "bg-white text-slate-800 shadow-xs border border-slate-300"
+                              : "text-slate-500 hover:text-slate-800"
+                          }`}
+                        >
+                          Non
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHasCurrentMedication(true)}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                            hasCurrentMedication
+                              ? "bg-amber-600 text-white shadow-xs"
+                              : "text-slate-500 hover:text-slate-800"
+                          }`}
+                        >
+                          Oui
+                        </button>
+                      </div>
+                    </div>
+
+                    <input type="hidden" name="hasCurrentMedication" value={hasCurrentMedication ? "true" : "false"} />
+
+                    {hasCurrentMedication && (
+                      <div className="space-y-2.5 pt-2 border-t border-amber-200/70">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            Médicaments pris actuellement *
+                          </label>
+                          <textarea
+                            rows={2}
+                            name="currentMedications"
+                            value={currentMedications}
+                            onChange={(e) => setCurrentMedications(e.target.value)}
+                            placeholder="Ex: Kardegic 75mg, Glucophage 1000mg, Tahor..."
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 focus:outline-none"
+                            required={hasCurrentMedication}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            Ces médicaments sont prescrits par qui ? *
+                          </label>
+                          <input
+                            type="text"
+                            name="medicationPrescribedBy"
+                            value={medicationPrescribedBy}
+                            onChange={(e) => setMedicationPrescribedBy(e.target.value)}
+                            placeholder="Ex: Cardiologue, Médecin traitant, Automédication..."
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 focus:outline-none"
+                            required={hasCurrentMedication}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Constantes prises à l'accueil (Optionnel) */}
+                  <div className="border border-slate-200 rounded-2xl p-3.5 bg-slate-50/50">
+                    <button
+                      type="button"
+                      onClick={() => setShowVitals(!showVitals)}
+                      className="w-full flex items-center justify-between text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="material-symbols-outlined text-teal-600 text-base">monitor_heart</span>
+                        <span className="text-xs font-bold text-slate-800">
+                          Prise de constantes à l'accueil (Optionnel)
+                        </span>
+                      </div>
+                      <span className="material-symbols-outlined text-slate-400 text-base">
+                        {showVitals ? "expand_less" : "expand_more"}
+                      </span>
+                    </button>
+
+                    {showVitals && (
+                      <div className="mt-3 pt-3 border-t border-slate-200/70 space-y-3">
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Tension (mmHg)
+                            </label>
+                            <input
+                              type="text"
+                              name="bloodPressure"
+                              value={bloodPressure}
+                              onChange={(e) => setBloodPressure(e.target.value)}
+                              placeholder="Ex: 12/8"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Pouls (bpm)
+                            </label>
+                            <input
+                              type="number"
+                              name="heartRate"
+                              value={heartRate}
+                              onChange={(e) => setHeartRate(e.target.value)}
+                              placeholder="Ex: 72"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Température (°C)
+                            </label>
+                            <input
+                              type="text"
+                              name="temperature"
+                              value={temperature}
+                              onChange={(e) => setTemperature(e.target.value)}
+                              placeholder="Ex: 37.2"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Poids (kg)
+                            </label>
+                            <input
+                              type="text"
+                              name="weight"
+                              value={weight}
+                              onChange={(e) => setWeight(e.target.value)}
+                              placeholder="Ex: 70"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Taille (cm)
+                            </label>
+                            <input
+                              type="text"
+                              name="height"
+                              value={height}
+                              onChange={(e) => setHeight(e.target.value)}
+                              placeholder="Ex: 175"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        {bmi && (
+                          <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-between text-xs">
+                            <span className="font-bold text-teal-900">IMC calculé : {bmi} kg/m²</span>
+                            <span className="text-[11px] text-teal-700 font-semibold">
+                              Transmis automatiquement au médecin
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Pièces jointes & Bilans apportés (Optionnel) */}
+                  <div className="border border-slate-200 rounded-2xl p-3.5 bg-slate-50/50">
+                    <button
+                      type="button"
+                      onClick={() => setShowDocs(!showDocs)}
+                      className="w-full flex items-center justify-between text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="material-symbols-outlined text-teal-600 text-base">attach_file</span>
+                        <span className="text-xs font-bold text-slate-800">
+                          Pièces jointes & Bilans apportés ({docList.length})
+                        </span>
+                      </div>
+                      <span className="material-symbols-outlined text-slate-400 text-base">
+                        {showDocs ? "expand_less" : "expand_more"}
+                      </span>
+                    </button>
+
+                    {showDocs && (
+                      <div className="mt-3 pt-3 border-t border-slate-200/70 space-y-3">
+                        <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={newDocTitle}
+                              onChange={(e) => setNewDocTitle(e.target.value)}
+                              placeholder="Titre (ex: Bilan NFS, Radio thorax)"
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs"
+                            />
+                            <select
+                              value={newDocType}
+                              onChange={(e) => setNewDocType(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs"
+                            >
+                              <option value="biologie">Bilan Biologique / Analyses</option>
+                              <option value="imagerie">Imagerie / Radio / Scanner</option>
+                              <option value="compte_rendu">Compte-rendu externe</option>
+                              <option value="ordonnance_externe">Ordonnance antérieure</option>
+                              <option value="autre">Autre document</option>
+                            </select>
+                          </div>
+                          <div>
+                            <input
+                              type="file"
+                              accept="image/*,application/pdf"
+                              onChange={handleFileUpload}
+                              className="block w-full text-xs text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 cursor-pointer"
+                            />
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={!newDocTitle.trim()}
+                              onClick={handleAddDoc}
+                              className="px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                            >
+                              + Ajouter à la liste
+                            </button>
+                          </div>
+                        </div>
+
+                        {docList.length > 0 && (
+                          <div className="space-y-1.5">
+                            {docList.map((doc, idx) => (
+                              <div key={idx} className="p-2 rounded-lg bg-white border border-slate-200 flex items-center justify-between text-xs">
+                                <span className="font-semibold text-slate-800 truncate">{doc.title} ({doc.fileName || doc.type})</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDocList((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="text-slate-400 hover:text-red-600"
+                                >
+                                  <span className="material-symbols-outlined text-sm">delete</span>
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <input type="hidden" name="documents" value={JSON.stringify(docList)} />
                   </div>
 
                   <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">

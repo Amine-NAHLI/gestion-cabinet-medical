@@ -9,8 +9,14 @@ export default function SendToDoctorButton({ visitId }: { visitId: number }) {
 
   async function handleSend() {
     setLoading(true);
-    await sendPatientToDoctor(visitId);
-    setLoading(false);
+    try {
+      const result = await sendPatientToDoctor(visitId);
+      if (!result.success) alert(result.error || "Envoi impossible.");
+    } catch {
+      alert("Envoi impossible.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (

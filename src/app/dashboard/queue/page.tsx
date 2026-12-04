@@ -2,12 +2,16 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { db } from "@/db";
 import { visits, patients } from "@/db/schema";
-import { eq, sql, asc, and, inArray } from "drizzle-orm";
+import { eq, sql, asc, and, inArray, lt } from "drizzle-orm";
 import { getTenantClinicId } from "@/lib/tenant";
 import AddPatientModal from "@/components/AddPatientModal";
+import ArchiveStaleVisitsButton from "@/components/ArchiveStaleVisitsButton";
 import SendToDoctorButton from "@/components/SendToDoctorButton";
 import CancelVisitButton from "@/components/CancelVisitButton";
 import PatientHistoryButton from "@/components/PatientHistoryButton";
+import DoctorCallButton from "@/components/DoctorCallButton";
+import EditWaitingVisitModal from "@/components/EditWaitingVisitModal";
+import { getClinicSettings } from "@/actions/settings";
 import Link from "next/link";
 import { MotionDiv } from "@/components/MotionWrapper";
 
@@ -18,6 +22,7 @@ export default async function QueuePage() {
   const user = session?.user as { role?: string } | undefined;
   const role = user?.role;
   const clinicId = await getTenantClinicId();
+  const settings = await getClinicSettings();
 
   // Récupérer les visites d'aujourd'hui uniquement pour ce cabinet
   const todayStart = new Date();
@@ -28,6 +33,13 @@ export default async function QueuePage() {
       id: visits.id,
       status: visits.status,
       isAppointment: visits.isAppointment,
+      bloodPressure: visits.bloodPressure,
+      heartRate: visits.heartRate,
+      temperature: visits.temperature,
+      weight: visits.weight,
+      height: visits.height,
+      documents: visits.documents,
+      calledAt: visits.calledAt,
       patient: patients,
       createdAt: visits.createdAt,
     })
@@ -36,8 +48,20 @@ export default async function QueuePage() {
     .where(and(eq(visits.clinicId, clinicId), sql`${visits.createdAt} >= ${todayStart}`))
     .orderBy(asc(visits.createdAt));
 
-  const waitingList = visitArray.filter(v => v.status === 'waiting');
+  const waitingList = visitArray.filter(v => v.status === 'waiting' || v.status === 'calling');
   const readyList = visitArray.filter(v => v.status === 'ready');
+
+  const staleVisits = await db
+    .select({ id: visits.id })
+    .from(visits)
+    .where(
+      and(
+        eq(visits.clinicId, clinicId),
+        inArray(visits.status, ["waiting", "calling", "ready"]),
+        lt(visits.createdAt, todayStart)
+      )
+    );
+  const staleVisitsCount = staleVisits.length;
 
   // Détecter les patients ayant déjà un historique médical antérieur dans ce cabinet
   const patientIds = Array.from(new Set(visitArray.map(v => v.patient.id)));
@@ -68,6 +92,17 @@ export default async function QueuePage() {
       </div>
 
       <div className="space-y-6">
+        {staleVisitsCount > 0 && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-amber-900">
+              <span className="material-symbols-outlined text-amber-700 text-[18px]">schedule</span>
+              <span>
+                <strong>{staleVisitsCount} visite(s) non clôturée(s)</strong> des jours précédents sont restées en attente.
+              </span>
+            </div>
+            <ArchiveStaleVisitsButton count={staleVisitsCount} />
+          </div>
+        )}
 
         {/* Section Médecin: Patient Prêt */}
         {role === 'doctor' && readyList.length > 0 && (
@@ -212,10 +247,37 @@ export default async function QueuePage() {
                           <h3 className="font-semibold text-slate-900 text-sm sm:text-base truncate">
                             {visit.patient.lastName} {visit.patient.firstName}
                           </h3>
+                          {visit.status === 'calling' && (
+                            <span className="px-2 py-0.5 bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-bold rounded-md inline-flex items-center gap-1 animate-pulse">
+                              <span className="material-symbols-outlined text-[12px]">notifications_active</span>
+                              <span>Appelé par le médecin</span>
+                            </span>
+                          )}
                           {visit.isAppointment && (
                             <span className="px-2 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold rounded-md inline-flex items-center gap-1">
                               <span className="material-symbols-outlined text-[12px]">event_available</span>
                               <span>Sur RDV</span>
+                            </span>
+                          )}
+                          {visit.patient.hasCurrentMedication && (
+                            <span
+                              className="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold rounded-md inline-flex items-center gap-1"
+                              title={visit.patient.currentMedications || undefined}
+                            >
+                              <span className="material-symbols-outlined text-[12px] text-amber-600">medication</span>
+                              <span>Traitements en cours</span>
+                            </span>
+                          )}
+                          {(visit.bloodPressure || visit.heartRate || visit.temperature || visit.weight) && (
+                            <span className="px-2 py-0.5 bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-semibold rounded-md inline-flex items-center gap-1">
+                              <span className="material-symbols-outlined text-[12px] text-teal-600">monitor_heart</span>
+                              <span>Constantes OK</span>
+                            </span>
+                          )}
+                          {Array.isArray(visit.documents) && (visit.documents as any[]).length > 0 && (
+                            <span className="px-2 py-0.5 bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-semibold rounded-md inline-flex items-center gap-1">
+                              <span className="material-symbols-outlined text-[12px] text-sky-600">attach_file</span>
+                              <span>{(visit.documents as any[]).length} pièce{((visit.documents as any[]).length > 1 ? "s" : "")}</span>
                             </span>
                           )}
                         </div>
@@ -232,13 +294,32 @@ export default async function QueuePage() {
                               <span className="tabular-nums whitespace-nowrap">{visit.patient.phone}</span>
                             </>
                           )}
+                          {visit.patient.city && (
+                            <>
+                              <span>•</span>
+                              <span className="text-slate-600 font-medium">{visit.patient.city}</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
                       {role === 'assistant' ? (
                         <>
+                          <EditWaitingVisitModal
+                            data={{
+                              id: visit.id,
+                              patient: visit.patient,
+                              bloodPressure: visit.bloodPressure,
+                              heartRate: visit.heartRate,
+                              temperature: visit.temperature ? String(visit.temperature) : null,
+                              weight: visit.weight ? String(visit.weight) : null,
+                              height: visit.height ? String(visit.height) : null,
+                              documents: (visit.documents as any[]) || [],
+                            }}
+                            permissions={(settings as any).secretaryPermissions}
+                          />
                           <SendToDoctorButton visitId={visit.id} />
                           <CancelVisitButton
                             visitId={visit.id}
@@ -246,7 +327,7 @@ export default async function QueuePage() {
                           />
                         </>
                       ) : (
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {patientsWithHistory.has(visit.patient.id) && (
                             <PatientHistoryButton
                               variant="compact"
@@ -255,9 +336,14 @@ export default async function QueuePage() {
                               patientName={`${visit.patient.lastName} ${visit.patient.firstName}`}
                             />
                           )}
-                          <span className="px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 text-xs font-medium">
-                            En attente
-                          </span>
+                          <DoctorCallButton visitId={visit.id} isCalling={visit.status === 'calling'} />
+                          <Link
+                            href={`/dashboard/consultation/${visit.id}`}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition"
+                          >
+                            <span>Consulter</span>
+                            <span className="material-symbols-outlined text-sm">arrow_forward</span>
+                          </Link>
                           <CancelVisitButton
                             visitId={visit.id}
                             patientName={`${visit.patient.lastName} ${visit.patient.firstName}`}

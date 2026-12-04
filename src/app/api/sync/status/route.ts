@@ -42,8 +42,10 @@ export async function GET() {
           status: visits.status,
           paymentStatus: visits.paymentStatus,
           amountToPay: visits.amountToPay,
+          calledAt: visits.calledAt,
           firstName: patients.firstName,
           lastName: patients.lastName,
+          age: patients.age,
         })
         .from(visits)
         .innerJoin(patients, eq(visits.patientId, patients.id))
@@ -79,6 +81,15 @@ export async function GET() {
     ]);
 
     const waitingVisits = todayVisits.filter((v) => v.status === "waiting");
+    const callingVisits = todayVisits
+      .filter((v) => v.status === "calling")
+      .map((v) => ({
+        id: v.id,
+        patientName: `${v.lastName} ${v.firstName}`.trim(),
+        age: v.age,
+        calledAt: v.calledAt ? v.calledAt.toISOString() : null,
+      }));
+
     const readyVisits = todayVisits
       .filter((v) => v.status === "ready")
       .map((v) => ({
@@ -98,7 +109,7 @@ export async function GET() {
 
     // Empreinte déterministe : change instantanément dès qu'une donnée bouge
     const visitsSig = todayVisits
-      .map((v) => `${v.id}:${v.status}:${v.paymentStatus}:${v.amountToPay ?? ""}`)
+      .map((v) => `${v.id}:${v.status}:${v.paymentStatus}:${v.amountToPay ?? ""}:${v.calledAt ? new Date(v.calledAt).getTime() : ""}`)
       .join("|");
     const apptSig = clinicAppointments
       .map((a) => `${a.id}:${a.status}:${a.time ?? ""}`)
@@ -113,6 +124,7 @@ export async function GET() {
       {
         signature,
         waitingCount: waitingVisits.length,
+        callingVisits,
         readyVisits,
         pendingPayments,
         patientsCount,

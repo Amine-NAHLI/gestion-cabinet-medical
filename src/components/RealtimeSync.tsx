@@ -1,13 +1,22 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
+import { assistantAcknowledgeCall } from "@/actions/patients";
 
 interface ReadyVisit {
   id: number;
   patientName: string;
+}
+
+interface CallingVisit {
+  id: number;
+  patientName: string;
+  age: number;
+  calledAt: string | null;
 }
 
 interface PendingPayment {
@@ -19,6 +28,7 @@ interface PendingPayment {
 interface SyncPayload {
   signature: string;
   waitingCount: number;
+  callingVisits?: CallingVisit[];
   readyVisits: ReadyVisit[];
   pendingPayments: PendingPayment[];
   patientsCount: number;
@@ -88,6 +98,30 @@ export default function RealtimeSync({ role }: { role: string }) {
   const [justSynced, setJustSynced] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [notification, setNotification] = useState<LiveNotification | null>(null);
+  const [activeCall, setActiveCall] = useState<CallingVisit | null>(null);
+  const [isAcknowledging, setIsAcknowledging] = useState(false);
+  const [isMounted, setIsMounted] = useState(false);
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
+
+  const handleAcknowledgeCall = async (visitId: number) => {
+    setIsAcknowledging(true);
+    try {
+      const result = await assistantAcknowledgeCall(visitId);
+      if (!result.success) {
+        alert(result.error || "Confirmation impossible.");
+        return;
+      }
+      setActiveCall(null);
+      router.refresh();
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsAcknowledging(false);
+    }
+  };
 
   useEffect(() => {
     pathnameRef.current = pathname;
@@ -156,6 +190,23 @@ export default function RealtimeSync({ role }: { role: string }) {
 
       const data: SyncPayload = await res.json();
       setIsOnline(true);
+
+      // Gestion immédiate de l'appel patient pour l'assistante
+      if (role === "assistant") {
+        const calling = data.callingVisits && data.callingVisits.length > 0 ? data.callingVisits[0] : null;
+        if (calling) {
+          setActiveCall((prevCall) => {
+            if (!prevCall || prevCall.id !== calling.id) {
+              if (soundEnabledRef.current) {
+                playNotificationChime(true);
+              }
+            }
+            return calling;
+          });
+        } else {
+          setActiveCall(null);
+        }
+      }
 
       const prev = prevDataRef.current;
 
@@ -312,67 +363,135 @@ export default function RealtimeSync({ role }: { role: string }) {
         </button>
       </div>
 
-      {/* Notification flottante en temps réel (positionnée en bas à droite pour ne jamais masquer les KPI ou la barre supérieure) */}
-      <AnimatePresence>
-        {notification && (
-          <motion.div
-            key={notification.id}
-            initial={{ opacity: 0, y: 24, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 16, scale: 0.95 }}
-            transition={{ duration: 0.22, ease: "easeOut" }}
-            className={`fixed bottom-6 right-4 sm:right-6 z-50 w-[calc(100vw-2rem)] sm:w-96 max-w-[calc(100vw-2rem)] bg-white/95 backdrop-blur-xl rounded-2xl border ${
-              toneStyles[notification.tone].border
-            } shadow-2xl shadow-slate-900/15 p-4`}
-          >
-            <div className="flex items-start gap-3">
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  toneStyles[notification.tone].iconBg
-                }`}
-              >
-                <span className="material-symbols-outlined text-xl">
-                  {toneStyles[notification.tone].icon}
-                </span>
-              </div>
-
-              <div className="flex-1 min-w-0">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="text-xs font-extrabold text-slate-900 leading-snug">
-                    {notification.title}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setNotification(null)}
-                    className="text-slate-400 hover:text-slate-600 transition cursor-pointer -mt-0.5"
-                    aria-label="Fermer"
+      {/* Portails rendus directement dans document.body pour ne jamais être affectés par le backdrop-blur du header */}
+      {isMounted &&
+        createPortal(
+          <>
+            {/* Grande Alerte / Notification Visuelle d'appel patient pour l'assistante */}
+            <AnimatePresence>
+              {role === "assistant" && activeCall && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="fixed inset-0 bg-slate-950/70 backdrop-blur-md"
+                  />
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.9, y: 20 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.9, y: 20 }}
+                    className="relative z-10 w-full max-w-lg bg-white rounded-3xl shadow-2xl border-2 border-emerald-500 overflow-hidden"
                   >
-                    <span className="material-symbols-outlined text-base">close</span>
-                  </button>
-                </div>
-                <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                  {notification.subtitle}
-                </p>
+                    <div className="bg-emerald-600 px-6 py-4 flex items-center justify-between text-white">
+                      <div className="flex items-center gap-2.5">
+                        <span className="material-symbols-outlined text-2xl animate-bounce">notifications_active</span>
+                        <span className="text-xs font-bold uppercase tracking-wider">Appel Cabinet Médical</span>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[11px] font-semibold">
+                        En direct
+                      </span>
+                    </div>
 
-                {notification.href && notification.cta && (
-                  <div className="mt-3 flex items-center gap-2">
-                    <Link
-                      href={notification.href}
-                      onClick={() => setNotification(null)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition shadow-xs ${
-                        toneStyles[notification.tone].cta
+                    <div className="p-8 text-center space-y-5">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Le médecin demande à faire entrer :
+                      </p>
+                      <div className="space-y-1">
+                        <h3 className="text-3xl font-black text-slate-900 tracking-tight">
+                          {activeCall.patientName}
+                        </h3>
+                        <p className="text-base font-semibold text-emerald-700">
+                          {activeCall.age > 0 ? `${activeCall.age} ans` : "Patient"}
+                        </p>
+                      </div>
+
+                      <div className="bg-slate-50 rounded-2xl p-4 border border-slate-100 flex items-center justify-center gap-3 text-slate-600 text-xs font-medium">
+                        <span className="material-symbols-outlined text-emerald-600 text-lg">meeting_room</span>
+                        Veuillez inviter le patient à se présenter au bureau de consultation.
+                      </div>
+
+                      <div className="pt-2 flex flex-col sm:flex-row items-center gap-3 justify-center">
+                        <button
+                          type="button"
+                          disabled={isAcknowledging}
+                          onClick={() => handleAcknowledgeCall(activeCall.id)}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3 rounded-xl font-bold text-sm shadow-lg shadow-emerald-600/25 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <span className="material-symbols-outlined text-lg">check_circle</span>
+                          <span>{isAcknowledging ? "Validation..." : "Patient orienté vers le cabinet"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                </div>
+              )}
+            </AnimatePresence>
+
+            {/* Notification flottante en temps réel (positionnée en bas à droite) */}
+            <AnimatePresence>
+              {notification && (
+                <motion.div
+                  key={notification.id}
+                  initial={{ opacity: 0, y: 24, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 16, scale: 0.95 }}
+                  transition={{ duration: 0.22, ease: "easeOut" }}
+                  className={`fixed bottom-6 right-4 sm:right-6 z-[95] w-[calc(100vw-2rem)] sm:w-96 max-w-[calc(100vw-2rem)] bg-white/95 backdrop-blur-xl rounded-2xl border ${
+                    toneStyles[notification.tone].border
+                  } shadow-2xl shadow-slate-900/15 p-4`}
+                >
+                  <div className="flex items-start gap-3">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        toneStyles[notification.tone].iconBg
                       }`}
                     >
-                      <span>{notification.cta}</span>
-                      <span className="material-symbols-outlined text-xs">arrow_forward</span>
-                    </Link>
+                      <span className="material-symbols-outlined text-xl">
+                        {toneStyles[notification.tone].icon}
+                      </span>
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-extrabold text-slate-900 leading-snug">
+                          {notification.title}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setNotification(null)}
+                          className="text-slate-400 hover:text-slate-600 transition cursor-pointer -mt-0.5"
+                          aria-label="Fermer"
+                        >
+                          <span className="material-symbols-outlined text-base">close</span>
+                        </button>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                        {notification.subtitle}
+                      </p>
+
+                      {notification.href && notification.cta && (
+                        <div className="mt-3 flex items-center gap-2">
+                          <Link
+                            href={notification.href}
+                            onClick={() => setNotification(null)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition shadow-xs ${
+                              toneStyles[notification.tone].cta
+                            }`}
+                          >
+                            <span>{notification.cta}</span>
+                            <span className="material-symbols-outlined text-xs">arrow_forward</span>
+                          </Link>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-            </div>
-          </motion.div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </>,
+          document.body
         )}
-      </AnimatePresence>
     </>
   );
 }
