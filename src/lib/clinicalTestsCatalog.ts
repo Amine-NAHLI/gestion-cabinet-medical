@@ -14,6 +14,12 @@ export interface RadiologicalTestItem {
 }
 
 export const STANDARD_BIOLOGICAL_TESTS: BiologicalTestItem[] = [
+  // Bilans Sanguins Essentiels
+  { id: "bilan_sanguin_complet", name: "Bilan sanguin complet (NFS + Plaquettes)", category: "Bilan Sanguin" },
+  { id: "groupage_sanguin", name: "Groupage sanguin (ABO - Rhésus)", category: "Bilan Sanguin" },
+  { id: "bilan_hepatique_complet", name: "Bilan hépatique complet (ASAT, ALAT, GGT, PAL, Bilirubine)", category: "Bilan Sanguin" },
+  { id: "bilan_renal_complet", name: "Bilan rénal complet (Urée, Créatinine, DFG)", category: "Bilan Sanguin" },
+
   // Hématologie & Hémostase
   { id: "nfs", name: "NFS (Numération Formule Sanguine)", category: "Hématologie" },
   { id: "plaquettes", name: "Numération des Plaquettes", category: "Hématologie" },

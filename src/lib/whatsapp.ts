@@ -11,12 +11,21 @@ export function formatWhatsAppPhone(rawPhone?: string | null): string | null {
     digits = digits.slice(1);
   } else if (digits.startsWith("00")) {
     digits = digits.slice(2);
-  } else if (/^0[5-7]\d{8}$/.test(digits)) {
-    digits = `212${digits.slice(1)}`;
   }
 
   // Nettoyer tout caractère non numérique résiduel
   digits = digits.replace(/\D/g, "");
+  if (!digits) return null;
+
+  // Corriger un éventuel zéro de tronc après indicatif marocain (+212 06...)
+  if (/^2120[5-7]\d{8}$/.test(digits)) {
+    digits = `212${digits.slice(4)}`;
+  } else if (/^0[5-7]\d{8}$/.test(digits)) {
+    digits = `212${digits.slice(1)}`;
+  } else if (/^[5-7]\d{8}$/.test(digits)) {
+    digits = `212${digits}`;
+  }
+
   if (digits.length < 9 || digits.length > 15) {
     return null;
   }

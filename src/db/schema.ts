@@ -99,6 +99,8 @@ export const clinicSettings = pgTable("clinic_settings", {
   customAdditionalActs: json("custom_additional_acts"), // Actes complémentaires mémorisés pour ce cabinet uniquement
   customCertificateTypes: json("custom_certificate_types"), // Types de certificats médicaux personnalisés
   customReferralTypes: json("custom_referral_types"), // Types de demandes / orientations personnalisées
+  customAntecedentOptions: json("custom_antecedent_options"), // Options + Autre personnalisées par catégorie d'antécédents
+  retroactiveHandlerRole: text("retroactive_handler_role").default("doctor"), // 'doctor' | 'assistant'
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
@@ -116,7 +118,11 @@ export const patients = pgTable("patients", {
   gender: text("gender").default("M"), // 'M' | 'F'
   bloodGroup: text("blood_group"), // A+, A-, B+, B-, AB+, AB-, O+, O-
   allergies: text("allergies"), // e.g. Pénicilline, Aspirine, etc.
-  antecedents: text("antecedents"), // e.g. Diabète type 2, HTA, Asthme, etc.
+  antecedents: text("antecedents"), // Antécédents médicaux majeurs
+  surgicalHistory: text("surgical_history"), // Antécédents chirurgicaux
+  familyHistory: text("family_history"), // Antécédents familiaux
+  lifestyleHabits: json("lifestyle_habits"), // { smoking, alcohol, physicalActivity, other }
+  gynecoObstetric: json("gyneco_obstetric"), // { pregnant, breastfeeding, notes }
   address: text("address"),
   city: text("city"), // Ville de résidence (e.g. Casablanca, Rabat, etc.)
   hasCurrentMedication: boolean("has_current_medication").default(false), // Prend des médicaments actuellement ?
@@ -144,6 +150,7 @@ export const visits = pgTable("visits", {
   date: timestamp("date").defaultNow().notNull(),
   status: text("status").notNull().default("waiting"), // 'waiting', 'calling', 'ready', 'consulting', 'finished', 'cancelled'
   isAppointment: boolean("is_appointment").default(false).notNull(),
+  isRetroactivePending: boolean("is_retroactive_pending").default(false).notNull(),
   calledAt: timestamp("called_at"), // Horodatage de l'appel du patient par le médecin
   
   // Medical Info (filled by doctor)

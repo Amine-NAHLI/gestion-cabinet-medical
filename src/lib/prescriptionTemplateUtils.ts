@@ -364,19 +364,172 @@ export function buildPrescriptionPdfDoc(params: PrescriptionPdfParams): jsPDF {
   return doc;
 }
 
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function printHtmlDirectly(htmlBody: string, paperFormat: "a4" | "a5", templateUrl?: string | null) {
+  const frameId = "__moncabinet_html_print_frame";
+  let iframe = document.getElementById(frameId) as HTMLIFrameElement | null;
+  if (!iframe) {
+    iframe = document.createElement("iframe");
+    iframe.id = frameId;
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    iframe.style.pointerEvents = "none";
+    document.body.appendChild(iframe);
+  }
+
+  const pageSize = paperFormat === "a5" ? "A5 portrait" : "A4 portrait";
+  const bgHtml = templateUrl
+    ? `<img src="${templateUrl}" alt="" style="position:fixed;inset:0;width:100%;height:100%;object-fit:fill;z-index:0;" />`
+    : "";
+
+  const fullHtml = `<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title></title>
+<style>
+  @page { size: ${pageSize}; margin: 0mm !important; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html, body { margin: 0 !important; padding: 0 !important; background: #ffffff; font-family: Arial, Helvetica, sans-serif; color: #0f172a; }
+  .sheet { position: relative; width: 100%; min-height: 100vh; }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    ${bgHtml}
+    ${htmlBody}
+  </div>
+</body>
+</html>`;
+
+  iframe.onload = () => {
+    setTimeout(() => {
+      iframe?.contentWindow?.focus();
+      iframe?.contentWindow?.print();
+    }, 80);
+  };
+  iframe.srcdoc = fullHtml;
+}
+
 /**
- * Ouvre l'ordonnance PDF pure dans un nouvel onglet pour impression directe
- * sans aucun en-tête ni pied de page ajouté par le navigateur.
+ * Lance directement la boîte d'impression du navigateur sur l'ordonnance vierge
+ * sans ouvrir de nouvel onglet ni fermer l'aperçu, avec marges à 0 (zéro en-tête/pied navigateur).
  */
 export function openPrescriptionPdfForPrint(params: PrescriptionPdfParams) {
-  const doc = buildPrescriptionPdfDoc(params);
-  const blobUrl = doc.output("bloburl");
-  const win = window.open(String(blobUrl), "_blank");
-  if (!win) {
-    const safeName = `${params.patient.lastName}_${params.patient.firstName}`.replace(/[^a-zA-Z0-9_-]/g, "_");
-    const isoDay = params.date.toISOString().slice(0, 10);
-    doc.save(`Ordonnance_${safeName}_${isoDay}.pdf`);
+  const {
+    patient,
+    medicines,
+    biologicalTests = [],
+    radiologicalTests = [],
+    diagnosis,
+    symptoms,
+    vitalsSummary,
+    notes,
+    date,
+    settings,
+  } = params;
+
+  const isBlankPure = settings?.prescriptionPaperType === "blank_pure";
+  const templateUrl = !isBlankPure ? settings?.prescriptionTemplateUrl || null : null;
+  const layout: PrescriptionTemplateLayout = {
+    ...DEFAULT_PRESCRIPTION_LAYOUT,
+    ...(settings?.prescriptionTemplateLayout || {}),
+  };
+  const rawPaperSize = settings?.prescriptionPaperSize || layout.paperSize || "A4";
+  const paperFormat = rawPaperSize.toLowerCase() === "a5" ? "a5" : "a4";
+  const basePx = Math.max(10, layout.fontSize || 13);
+
+  const dateStr = date.toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
+  const city = settings?.city?.trim() || "";
+  const formattedPlaceDate = city ? `${city}, le ${dateStr}` : `Le ${dateStr}`;
+
+  const opts = {
+    showPatientInfo: settings?.prescriptionPrintOptions?.showPatientInfo ?? layout.showPatientInfo ?? true,
+    showDateCity: settings?.prescriptionPrintOptions?.showDateCity ?? true,
+    showVitals: settings?.prescriptionPrintOptions?.showVitals ?? false,
+    showSymptoms: settings?.prescriptionPrintOptions?.showSymptoms ?? false,
+    showDiagnosis: settings?.prescriptionPrintOptions?.showDiagnosis ?? false,
+    showMedicines: settings?.prescriptionPrintOptions?.showMedicines ?? true,
+    showBiologicalTests: settings?.prescriptionPrintOptions?.showBiologicalTests ?? true,
+    showRadiologicalTests: settings?.prescriptionPrintOptions?.showRadiologicalTests ?? true,
+    showNotes: settings?.prescriptionPrintOptions?.showNotes ?? false,
+    showSignatureBox: settings?.prescriptionPrintOptions?.showSignatureBox ?? true,
+  };
+
+  let bodyHtml = "";
+
+  if (opts.showPatientInfo || opts.showDateCity) {
+    bodyHtml += `<div style="position:relative;padding-top:${layout.patientTop}vh;padding-left:${layout.patientLeft}%;padding-right:${layout.medsRight}%;z-index:1;">`;
+    if (opts.showPatientInfo) {
+      bodyHtml += `<div style="font-weight:700;font-size:${basePx}px;">PATIENT(E) : ${escapeHtml(patient.lastName.toUpperCase())} ${escapeHtml(patient.firstName.toUpperCase())} (${patient.age} ANS)</div>`;
+    }
+    if (opts.showDateCity) {
+      bodyHtml += `<div style="font-size:${Math.max(10, basePx - 2)}px;color:#475569;margin-top:3px;">${escapeHtml(formattedPlaceDate)}</div>`;
+    }
+    bodyHtml += `</div>`;
   }
+
+  const topGap = Math.max(4, layout.medsTop - (opts.showPatientInfo || opts.showDateCity ? layout.patientTop + 6 : 0));
+  bodyHtml += `<div style="position:relative;margin-top:${topGap}vh;padding-left:${layout.medsLeft}%;padding-right:${layout.medsRight}%;z-index:1;font-size:${basePx}px;line-height:1.45;">`;
+
+  const section = (title: string, content?: string | null) => {
+    if (!content?.trim()) return "";
+    return `<div style="margin-bottom:10px;"><div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.05em;">${escapeHtml(title)}</div><div style="margin-top:2px;white-space:pre-line;">${escapeHtml(content.trim())}</div></div>`;
+  };
+
+  if (opts.showVitals) bodyHtml += section("Constantes vitales", vitalsSummary);
+  if (opts.showSymptoms) bodyHtml += section("Motif & Symptômes", symptoms);
+  if (opts.showDiagnosis) bodyHtml += section("Diagnostic & Explication", diagnosis);
+
+  if (opts.showMedicines && medicines.length > 0) {
+    bodyHtml += `<div style="margin-bottom:12px;">`;
+    medicines.forEach((med, i) => {
+      bodyHtml += `<div style="margin-bottom:8px;"><div style="font-weight:700;">${String(i + 1).padStart(2, "0")}. ${escapeHtml(med.name.toUpperCase())}</div>`;
+      if (med.instructions) {
+        bodyHtml += `<div style="padding-left:16px;font-style:italic;color:#475569;font-size:${Math.max(10, basePx - 1)}px;">${escapeHtml(med.instructions)}</div>`;
+      }
+      bodyHtml += `</div>`;
+    });
+    bodyHtml += `</div>`;
+  }
+
+  if (opts.showBiologicalTests && biologicalTests.length > 0) {
+    bodyHtml += `<div style="margin-bottom:10px;"><div style="font-weight:700;font-size:${Math.max(10, basePx - 1)}px;color:#334155;margin-bottom:3px;">BILANS BIOLOGIQUES :</div>`;
+    biologicalTests.forEach((b) => {
+      const line = b.instructions ? `${b.name} — ${b.instructions}` : b.name;
+      bodyHtml += `<div style="padding-left:8px;font-weight:600;">• ${escapeHtml(line)}</div>`;
+    });
+    bodyHtml += `</div>`;
+  }
+
+  if (opts.showRadiologicalTests && radiologicalTests.length > 0) {
+    bodyHtml += `<div style="margin-bottom:10px;"><div style="font-weight:700;font-size:${Math.max(10, basePx - 1)}px;color:#334155;margin-bottom:3px;">EXAMENS RADIOLOGIQUES :</div>`;
+    radiologicalTests.forEach((r) => {
+      const line = r.indication ? `${r.name} — ${r.indication}` : r.name;
+      bodyHtml += `<div style="padding-left:8px;font-weight:600;">• ${escapeHtml(line)}</div>`;
+    });
+    bodyHtml += `</div>`;
+  }
+
+  if (opts.showNotes) bodyHtml += section("Consignes & Recommandations", notes);
+
+  if (opts.showSignatureBox) {
+    bodyHtml += `<div style="margin-top:28px;display:flex;justify-content:flex-end;"><div style="width:180px;text-align:center;"><div style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.06em;">SIGNATURE ET CACHET</div><div style="margin-top:34px;border-bottom:1px solid #94a3b8;"></div></div></div>`;
+  }
+
+  bodyHtml += `</div>`;
+  printHtmlDirectly(bodyHtml, paperFormat, templateUrl);
 }
 
 /**
@@ -507,10 +660,32 @@ export function buildCertificatePdfDoc(params: CertificatePdfParams): jsPDF {
 }
 
 export function openCertificatePdfForPrint(params: CertificatePdfParams) {
-  const doc = buildCertificatePdfDoc(params);
-  const blobUrl = doc.output("bloburl");
-  const win = window.open(String(blobUrl), "_blank");
-  if (!win) downloadCertificatePdf(params);
+  const { patient, certificate, date, settings } = params;
+  const isBlankPure = settings?.prescriptionPaperType === "blank_pure";
+  const templateUrl = !isBlankPure ? settings?.prescriptionTemplateUrl || null : null;
+  const layout: PrescriptionTemplateLayout = {
+    ...DEFAULT_PRESCRIPTION_LAYOUT,
+    ...(settings?.prescriptionTemplateLayout || {}),
+  };
+  const rawPaperSize = settings?.prescriptionPaperSize || layout.paperSize || "A4";
+  const paperFormat = rawPaperSize.toLowerCase() === "a5" ? "a5" : "a4";
+  const basePx = Math.max(11, layout.fontSize || 13);
+  const dateStr = date.toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
+  const city = settings?.city?.trim() || "";
+  const formattedPlaceDate = city ? `${city}, le ${dateStr}` : `Le ${dateStr}`;
+
+  const bodyHtml = `
+    <div style="position:relative;padding-top:${layout.patientTop}vh;padding-left:${layout.medsLeft}%;padding-right:${layout.medsRight}%;z-index:1;font-size:${basePx}px;line-height:1.55;">
+      <div style="text-align:right;font-size:${Math.max(10, basePx - 2)}px;color:#475569;margin-bottom:24px;">${escapeHtml(formattedPlaceDate)}</div>
+      <div style="text-align:center;font-weight:800;font-size:${basePx + 4}px;letter-spacing:0.04em;">CERTIFICAT MÉDICAL</div>
+      <div style="text-align:center;font-weight:700;font-size:${Math.max(10, basePx - 1)}px;color:#475569;margin-top:4px;margin-bottom:22px;">${escapeHtml(certificate.type.toUpperCase())}</div>
+      <div style="font-weight:700;margin-bottom:14px;">Patient(e) : ${escapeHtml(patient.lastName.toUpperCase())} ${escapeHtml(patient.firstName.toUpperCase())} (${patient.age} ans)${patient.cin ? ` • CIN : ${escapeHtml(patient.cin)}` : ""}</div>
+      <div style="white-space:pre-line;margin-bottom:18px;">${escapeHtml(certificate.body.trim())}</div>
+      <div style="font-style:italic;font-size:${Math.max(10, basePx - 2)}px;color:#475569;">Certificat établi à la demande de l'intéressé(e) et remis en main propre pour valoir ce que de droit.</div>
+      <div style="margin-top:34px;display:flex;justify-content:flex-end;"><div style="width:180px;text-align:center;"><div style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.06em;">SIGNATURE ET CACHET</div><div style="margin-top:34px;border-bottom:1px solid #94a3b8;"></div></div></div>
+    </div>`;
+
+  printHtmlDirectly(bodyHtml, paperFormat, templateUrl);
 }
 
 export function downloadCertificatePdf(params: CertificatePdfParams) {
@@ -668,10 +843,38 @@ export function buildReferralPdfDoc(params: ReferralPdfParams): jsPDF {
 }
 
 export function openReferralPdfForPrint(params: ReferralPdfParams) {
-  const doc = buildReferralPdfDoc(params);
-  const blobUrl = doc.output("bloburl");
-  const win = window.open(String(blobUrl), "_blank");
-  if (!win) downloadReferralPdf(params);
+  const { patient, referral, date, settings } = params;
+  const isBlankPure = settings?.prescriptionPaperType === "blank_pure";
+  const templateUrl = !isBlankPure ? settings?.prescriptionTemplateUrl || null : null;
+  const layout: PrescriptionTemplateLayout = {
+    ...DEFAULT_PRESCRIPTION_LAYOUT,
+    ...(settings?.prescriptionTemplateLayout || {}),
+  };
+  const rawPaperSize = settings?.prescriptionPaperSize || layout.paperSize || "A4";
+  const paperFormat = rawPaperSize.toLowerCase() === "a5" ? "a5" : "a4";
+  const basePx = Math.max(11, layout.fontSize || 13);
+  const dateStr = date.toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
+  const city = settings?.city?.trim() || "";
+  const formattedPlaceDate = city ? `${city}, le ${dateStr}` : `Le ${dateStr}`;
+  const salutation = referral.recipient?.trim()
+    ? `À l'attention de : ${referral.recipient.trim()},`
+    : "Cher(ère) confrère,";
+
+  const bodyHtml = `
+    <div style="position:relative;padding-top:${layout.patientTop}vh;padding-left:${layout.medsLeft}%;padding-right:${layout.medsRight}%;z-index:1;font-size:${basePx}px;line-height:1.55;">
+      <div style="text-align:right;font-size:${Math.max(10, basePx - 2)}px;color:#475569;margin-bottom:24px;">${escapeHtml(formattedPlaceDate)}</div>
+      <div style="text-align:center;font-weight:800;font-size:${basePx + 3}px;letter-spacing:0.03em;">${escapeHtml(referral.type.toUpperCase())}</div>
+      ${referral.urgency === "urgent" ? `<div style="text-align:center;font-weight:800;font-size:${Math.max(10, basePx - 1)}px;color:#b91c1c;margin-top:4px;">DEMANDE URGENTE</div>` : ""}
+      <div style="font-weight:700;margin-top:18px;margin-bottom:12px;">Patient(e) : ${escapeHtml(patient.lastName.toUpperCase())} ${escapeHtml(patient.firstName.toUpperCase())} (${patient.age} ans)${patient.cin ? ` • CIN : ${escapeHtml(patient.cin)}` : ""}</div>
+      <div style="font-weight:700;margin-bottom:8px;">${escapeHtml(salutation)}</div>
+      <div style="margin-bottom:8px;">Je vous prie de bien vouloir recevoir le(la) patient(e) susmentionné(e) pour :</div>
+      <div style="font-weight:700;padding-left:10px;white-space:pre-line;margin-bottom:14px;">${escapeHtml(referral.requestedExam.trim())}</div>
+      ${referral.clinicalContext?.trim() ? `<div style="margin-bottom:14px;"><div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">CONTEXTE CLINIQUE :</div><div style="white-space:pre-line;margin-top:2px;">${escapeHtml(referral.clinicalContext.trim())}</div></div>` : ""}
+      <div style="font-style:italic;color:#475569;margin-top:12px;">Avec mes remerciements confraternels.</div>
+      <div style="margin-top:34px;display:flex;justify-content:flex-end;"><div style="width:180px;text-align:center;"><div style="font-size:10px;font-weight:700;color:#64748b;letter-spacing:0.06em;">SIGNATURE ET CACHET</div><div style="margin-top:34px;border-bottom:1px solid #94a3b8;"></div></div></div>
+    </div>`;
+
+  printHtmlDirectly(bodyHtml, paperFormat, templateUrl);
 }
 
 export function downloadReferralPdf(params: ReferralPdfParams) {

@@ -16,7 +16,7 @@ export async function getTenantClinicId(requireAuth = true): Promise<number> {
     if (requireAuth) {
       redirect("/login");
     }
-    return 1;
+    throw new Error("Non authentifié.");
   }
 
   // 1. Lire depuis la session JWT
@@ -39,7 +39,7 @@ export async function getTenantClinicId(requireAuth = true): Promise<number> {
     if (requireAuth && session.user.role !== "superadmin") {
       redirect("/login");
     }
-    return 1;
+    throw new Error("Aucun cabinet associé à ce compte.");
   }
 
   return Number(clinicId);
