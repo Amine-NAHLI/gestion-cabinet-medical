@@ -150,6 +150,7 @@ export const visits = pgTable("visits", {
   date: timestamp("date").defaultNow().notNull(),
   status: text("status").notNull().default("waiting"), // 'waiting', 'calling', 'ready', 'consulting', 'finished', 'cancelled'
   isAppointment: boolean("is_appointment").default(false).notNull(),
+  isControl: boolean("is_control").default(false).notNull(),
   isRetroactivePending: boolean("is_retroactive_pending").default(false).notNull(),
   calledAt: timestamp("called_at"), // Horodatage de l'appel du patient par le médecin
   

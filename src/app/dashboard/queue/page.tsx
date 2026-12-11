@@ -36,6 +36,7 @@ export default async function QueuePage() {
       id: visits.id,
       status: visits.status,
       isAppointment: visits.isAppointment,
+      isControl: visits.isControl,
       bloodPressure: visits.bloodPressure,
       heartRate: visits.heartRate,
       temperature: visits.temperature,
@@ -58,6 +59,7 @@ export default async function QueuePage() {
     .select({
       id: visits.id,
       status: visits.status,
+      isControl: visits.isControl,
       createdAt: visits.createdAt,
       patient: patients,
     })
@@ -140,6 +142,11 @@ export default async function QueuePage() {
                         <span className="text-sm font-bold text-slate-900">
                           {sv.patient.lastName} {sv.patient.firstName}
                         </span>
+                        {sv.isControl && (
+                          <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                            Contrôle
+                          </span>
+                        )}
                         <span
                           className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
                             isConsulting
@@ -220,6 +227,11 @@ export default async function QueuePage() {
                           <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[11px] font-medium">
                             En salle
                           </span>
+                          {visit.isControl && (
+                            <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold">
+                              Contrôle
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
                           <span>{visit.patient.age} ans</span>
@@ -343,6 +355,11 @@ export default async function QueuePage() {
                             <span className="px-2 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold rounded-md inline-flex items-center gap-1">
                               <span className="material-symbols-outlined text-[12px]">event_available</span>
                               <span>Sur RDV</span>
+                            </span>
+                          )}
+                          {visit.isControl && (
+                            <span className="px-2 py-0.5 bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-bold rounded-md">
+                              Contrôle
                             </span>
                           )}
                           {visit.patient.hasCurrentMedication && (

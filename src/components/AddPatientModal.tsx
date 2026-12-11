@@ -20,6 +20,7 @@ export default function AddPatientModal() {
   const [customMutuelle, setCustomMutuelle] = useState("");
   const todayIso = getLocalDateIso();
   const [visitDate, setVisitDate] = useState(todayIso);
+  const [isControl, setIsControl] = useState(false);
   const isPastVisitDate = Boolean(visitDate && visitDate < todayIso);
   const [birthDate, setBirthDate] = useState("");
   const computedAge = calculateAgeFromBirthDate(birthDate);
@@ -146,6 +147,7 @@ export default function AddPatientModal() {
     setWeight("");
     setHeight("");
     setShowDocs(false);
+    setIsControl(false);
     setDocList([]);
     setNewDocTitle("");
     setNewDocType("biologie");
@@ -164,6 +166,7 @@ export default function AddPatientModal() {
       weight: weight || null,
       height: height || null,
       documents: docList,
+      isControl,
     });
     setIsLoading(false);
     if (res.success) {
@@ -277,8 +280,38 @@ export default function AddPatientModal() {
               {/* ONGLET 1 : RECHERCHE PATIENT EXISTANT */}
               {tab === "search" && (
                 <div className="p-6 space-y-4 max-h-[75dvh] overflow-y-auto">
-                  {/* Date de visite (aujourd'hui par défaut, ou date passée si absence) */}
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                  {/* Date & Type de visite */}
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px] text-slate-600">medical_services</span>
+                        <span>Type de visite</span>
+                      </span>
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setIsControl(false)}
+                          className={`px-3 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                            !isControl
+                              ? "bg-slate-900 text-white shadow-2xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          Consultation
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsControl(true)}
+                          className={`px-3 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                            isControl
+                              ? "bg-sky-600 text-white shadow-2xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          Contrôle
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                         <span className="material-symbols-outlined text-[16px] text-slate-600">calendar_today</span>
@@ -513,8 +546,39 @@ export default function AddPatientModal() {
               {/* ONGLET 2 : NOUVEAU PATIENT */}
               {tab === "new" && (
                 <form onSubmit={handleSubmitNew} className="p-4 sm:p-6 space-y-4 max-h-[75dvh] overflow-y-auto">
-                  {/* Date de visite (aujourd'hui par défaut, ou date passée si absence) */}
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                  <input type="hidden" name="isControl" value={isControl ? "true" : "false"} />
+                  {/* Date & Type de visite */}
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px] text-slate-600">medical_services</span>
+                        <span>Type de visite</span>
+                      </span>
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setIsControl(false)}
+                          className={`px-3 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                            !isControl
+                              ? "bg-slate-900 text-white shadow-2xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          Consultation
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsControl(true)}
+                          className={`px-3 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                            isControl
+                              ? "bg-sky-600 text-white shadow-2xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          Contrôle
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                         <span className="material-symbols-outlined text-[16px] text-slate-600">calendar_today</span>

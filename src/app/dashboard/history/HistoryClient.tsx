@@ -45,6 +45,7 @@ export interface PatientVisitRecord {
   radiologicalTests?: Array<{ name: string; modality?: string; indication?: string }> | null;
   performedByName?: string | null;
   isPerformedBySubstitute?: boolean;
+  isControl?: boolean;
 }
 
 export interface PatientHistoryProfile {
@@ -98,6 +99,7 @@ export interface HistoryVisitItem {
   radiologicalTests?: Array<{ name: string; modality?: string; indication?: string }> | null;
   performedByName?: string | null;
   isPerformedBySubstitute?: boolean;
+  isControl?: boolean;
   patient: {
     id: number;
     firstName: string;
@@ -1384,6 +1386,11 @@ export default function HistoryClient({
 
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-1.5">
+                      {item.isControl && (
+                        <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 text-[10px] font-bold border border-sky-200">
+                          Contrôle
+                        </span>
+                      )}
                       {medsCount > 0 && (
                         <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px] font-bold border border-indigo-200">
                           {medsCount} méd.

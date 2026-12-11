@@ -195,6 +195,7 @@ export default async function ConsultationPage({
       isSubstitute={Boolean(user.isSubstitute)}
       canEditPatientClinical={canEditClinical(actor) || canAssistantRetroactive}
       isRetroactiveMode={isRetroactiveMode}
+      isControl={Boolean(visit.visits.isControl)}
       initialTab={initialTab}
       visitId={visitId}
       initialData={serializedCurrentVisit}

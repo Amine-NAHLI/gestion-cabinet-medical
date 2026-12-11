@@ -101,6 +101,7 @@ export default async function HistoryPage() {
       performedByUserId: visits.performedByUserId,
       performedByName: visits.performedByName,
       isPerformedBySubstitute: visits.isPerformedBySubstitute,
+      isControl: visits.isControl,
       isRetroactivePending: visits.isRetroactivePending,
       createdAt: visits.createdAt,
     })
@@ -201,6 +202,7 @@ export default async function HistoryPage() {
       radiologicalTests: canSeeRxAndTests && Array.isArray(v.radiologicalTests) ? v.radiologicalTests : [],
       performedByName: v.performedByName || null,
       isPerformedBySubstitute: Boolean(v.isPerformedBySubstitute),
+      isControl: Boolean(v.isControl),
       createdAt: v.createdAt.toISOString(),
       documents: isAssistant && !canSeeRxAndTests ? [] : Array.isArray(v.documents) ? (v.documents as any) : [],
       medicines: canSeeRxAndTests ? prescriptionsByVisit.get(v.id) || [] : [],

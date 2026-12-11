@@ -90,6 +90,7 @@ export async function addPatientAndVisit(formData: FormData) {
   const temperature = (formData.get("temperature") as string || "").trim() || null;
   const weight = (formData.get("weight") as string || "").trim() || null;
   const height = (formData.get("height") as string || "").trim() || null;
+  const isControl = formData.get("isControl") === "true";
 
   // Documents / bilans initiaux
   let initialDocuments: any[] = [];
@@ -150,9 +151,9 @@ export async function addPatientAndVisit(formData: FormData) {
             ${canEditMedicalFields ? medicationPrescribedBy : null})
           RETURNING id, clinic_id
         )
-        INSERT INTO visits (clinic_id, patient_id, date, created_at, status, payment_status, is_appointment, is_retroactive_pending, blood_pressure,
+        INSERT INTO visits (clinic_id, patient_id, date, created_at, status, payment_status, is_appointment, is_control, is_retroactive_pending, blood_pressure,
           heart_rate, temperature, weight, height, documents)
-        SELECT clinic_id, id, ${visitDate}, ${visitDate}, ${targetVisitStatus}, 'pending', false, ${isPastDate}, ${canEditVitals ? bloodPressure : null},
+        SELECT clinic_id, id, ${visitDate}, ${visitDate}, ${targetVisitStatus}, 'pending', false, ${isControl}, ${isPastDate}, ${canEditVitals ? bloodPressure : null},
           ${canEditVitals ? heartRate : null}, ${canEditVitals ? temperature : null},
           ${canEditVitals ? weight : null}, ${canEditVitals ? height : null},
           ${initialDocuments.length > 0 ? JSON.stringify(initialDocuments) : null}::json
@@ -185,6 +186,7 @@ export async function addPatientAndVisit(formData: FormData) {
       status: targetVisitStatus,
       paymentStatus: "pending",
       isAppointment: false,
+      isControl,
       isRetroactivePending: isPastDate,
       bloodPressure: canEditVitals ? bloodPressure : null,
       heartRate: canEditVitals ? heartRate : null,
@@ -235,6 +237,7 @@ export async function createVisitForExistingPatient(
     weight?: string | null;
     height?: string | null;
     documents?: any[];
+    isControl?: boolean;
   }
 ) {
   const actor = await getClinicActor();
@@ -271,6 +274,7 @@ export async function createVisitForExistingPatient(
       status: isPastDate ? "finished" : "waiting",
       paymentStatus: "pending",
       isAppointment: false,
+      isControl: Boolean(options?.isControl),
       isRetroactivePending: isPastDate,
       bloodPressure: options?.bloodPressure?.trim() || null,
       heartRate: options?.heartRate && options.heartRate > 0 ? options.heartRate : null,

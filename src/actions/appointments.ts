@@ -215,7 +215,7 @@ export async function createNewPatientAndAppointment(formData: FormData) {
   }
 }
 
-export async function transformAppointmentToVisit(appointmentId: number, _patientId: number) {
+export async function transformAppointmentToVisit(appointmentId: number, _patientId: number, isControl: boolean = false) {
   const actor = await getClinicActor();
   if (!await canAccessArea(actor, "canAccessQueue") || !await canAccessArea(actor, "canAccessAppointments")) {
     return { success: false, error: "Admission non autorisée." };
@@ -269,8 +269,8 @@ export async function transformAppointmentToVisit(appointmentId: number, _patien
         WHERE id = ${appointmentId} AND clinic_id = ${clinicId} AND status = 'scheduled'
         RETURNING patient_id, clinic_id
       )
-      INSERT INTO visits (clinic_id, patient_id, status, is_appointment)
-      SELECT clinic_id, patient_id, 'waiting', true FROM claimed
+      INSERT INTO visits (clinic_id, patient_id, status, is_appointment, is_control)
+      SELECT clinic_id, patient_id, 'waiting', true, ${Boolean(isControl)} FROM claimed
       RETURNING id
     `);
     if (admitted.rows.length === 0) return { success: false, error: "Ce rendez-vous a déjà été admis." };

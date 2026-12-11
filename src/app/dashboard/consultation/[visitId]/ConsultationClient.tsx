@@ -142,6 +142,7 @@ interface ConsultationClientProps {
   settings?: any;
   initialProtocols?: PrescriptionTemplateItem[];
   isRetroactiveMode?: boolean;
+  isControl?: boolean;
   initialTab?: "dossier" | "ordonnance" | "cloture";
 }
 
@@ -166,6 +167,7 @@ export default function ConsultationClient({
   isSubstitute = false,
   canEditPatientClinical = true,
   isRetroactiveMode = false,
+  isControl = false,
   initialTab = "dossier",
   visitId,
   initialData,
@@ -327,7 +329,8 @@ export default function ConsultationClient({
   const [isFreeConsultation, setIsFreeConsultation] = useState<boolean>(
     (initialData.amountToPay != null && Number(initialData.amountToPay) === 0) ||
       (initialData.consultationFee != null && Number(initialData.consultationFee) === 0) ||
-      initialData.paymentMethod === "free"
+      initialData.paymentMethod === "free" ||
+      (isControl && initialData.amountToPay == null)
   );
 
   const visitPrintDate = useMemo(
@@ -1014,6 +1017,11 @@ export default function ConsultationClient({
                 <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold tabular-nums border border-slate-200/80">
                   Visite #{visitId}
                 </span>
+                {isControl && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-800 text-[11px] font-bold border border-sky-200">
+                    Contrôle
+                  </span>
+                )}
                 <span className="px-2.5 py-0.5 rounded-full bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200/70">
                   {hasHistory
                     ? `${pastVisits.length} consultation${pastVisits.length > 1 ? "s" : ""} passée${pastVisits.length > 1 ? "s" : ""}`
@@ -2368,7 +2376,9 @@ export default function ConsultationClient({
                   : isRetroactiveMode
                   ? "Valider le dossier et enregistrer le règlement"
                   : isFreeConsultation || paymentMethod === "free"
-                  ? "Valider la visite (0 DH — Sans encaissement)"
+                  ? isControl
+                    ? "Valider le contrôle (0 DH — Sans encaissement)"
+                    : "Valider la visite (0 DH — Sans encaissement)"
                   : "Clôturer et envoyer à l'assistante"}
               </span>
             </button>

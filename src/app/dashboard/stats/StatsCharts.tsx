@@ -24,6 +24,7 @@ export type VisitData = {
   consultationIsRefundable?: boolean;
   additionalActs?: Array<{ name: string; fee: number; isRefundable?: boolean }>;
   isPerformedBySubstitute?: boolean;
+  isControl?: boolean;
   performedByName?: string | null;
   hasCustomAmount?: boolean;
   createdAt: string;
@@ -85,6 +86,8 @@ export default function StatsCharts({
   // 2. Indicateurs Clés de Performance (KPIs)
   const statsSummary = useMemo(() => {
     const totalVisits = filteredVisits.length;
+    const controlsCount = filteredVisits.filter(v => v.isControl).length;
+    const consultationsCount = totalVisits - controlsCount;
     const paidVisits = filteredVisits.filter(v => v.paymentStatus === 'paid');
     const pendingVisits = filteredVisits.filter(v => v.paymentStatus !== 'paid');
 
@@ -136,6 +139,8 @@ export default function StatsCharts({
 
     return {
       totalVisits,
+      controlsCount,
+      consultationsCount,
       paidCount: paidVisits.length,
       pendingCount: pendingVisits.length,
       totalCollected,
@@ -799,6 +804,11 @@ export default function StatsCharts({
             <p className="text-2xl font-semibold text-slate-900 tabular-nums mt-1">
               {statsSummary.totalVisits}
             </p>
+            {statsSummary.controlsCount > 0 && (
+              <p className="text-[11px] text-sky-700 font-semibold mt-0.5">
+                {statsSummary.consultationsCount} consult. • {statsSummary.controlsCount} contrôle{statsSummary.controlsCount > 1 ? 's' : ''}
+              </p>
+            )}
           </div>
 
           <div className="bg-white p-4 sm:p-5">
