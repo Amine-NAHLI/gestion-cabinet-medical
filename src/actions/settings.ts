@@ -192,7 +192,7 @@ export async function getClinicSettings(targetClinicId?: number) {
         },
         customPathologies: Array.isArray((row as any).customPathologies) ? (row as any).customPathologies : [],
         customAdditionalActs: Array.isArray((row as any).customAdditionalActs) ? (row as any).customAdditionalActs : [],
-        secretaryPermissions: ((row as any).secretaryPermissions || {
+        secretaryPermissions: ({
           showVitals: true,
           showAntecedentsAllergies: false,
           showMedicalNotesDiagnosis: false,
@@ -201,9 +201,10 @@ export async function getClinicSettings(targetClinicId?: number) {
           canAccessQueue: true,
           canAccessPayments: true,
           canAccessAppointments: true,
-          canAccessDirectory: true,
-          canAccessStats: true,
+          canAccessDirectory: false,
+          canAccessStats: false,
           canAccessSettings: true,
+          ...(((row as any).secretaryPermissions as Partial<SecretaryPermissions>) || {}),
         }) as SecretaryPermissions,
       };
     }
@@ -238,8 +239,8 @@ export async function getClinicSettings(targetClinicId?: number) {
         canAccessQueue: true,
         canAccessPayments: true,
         canAccessAppointments: true,
-        canAccessDirectory: true,
-        canAccessStats: true,
+        canAccessDirectory: false,
+        canAccessStats: false,
         canAccessSettings: true,
       } as SecretaryPermissions,
       updatedAt: new Date(),

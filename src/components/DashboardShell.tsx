@@ -250,8 +250,8 @@ export default function DashboardShell({
   const canAssistantSeeQueue = (!isAssistant || (secretaryPermissions?.canAccessQueue ?? true)) && subCanConsult;
   const canAssistantSeePayments = isAssistant && (secretaryPermissions?.canAccessPayments ?? true);
   const canAssistantSeeAppointments = (!isAssistant || (secretaryPermissions?.canAccessAppointments ?? true)) && subCanAppointments;
-  const canAssistantSeeDirectory = (!isAssistant || (secretaryPermissions?.canAccessDirectory ?? true)) && (!isSubstitute || subHistoryScope !== "none");
-  const canAssistantSeeStats = !isAssistant || (secretaryPermissions?.canAccessStats ?? true);
+  const canAssistantSeeDirectory = (!isAssistant || (secretaryPermissions?.canAccessDirectory ?? false)) && (!isSubstitute || subHistoryScope !== "none");
+  const canAssistantSeeStats = !isAssistant || (secretaryPermissions?.canAccessStats ?? false);
   const canAssistantSeeSettings = !isSubstitute && (!isAssistant || (secretaryPermissions?.canAccessSettings ?? true));
   const canSeeRetroactive =
     retroactivePendingCount > 0 &&

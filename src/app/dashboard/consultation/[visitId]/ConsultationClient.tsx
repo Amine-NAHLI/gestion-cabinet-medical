@@ -73,6 +73,11 @@ interface PastVisit {
   paidAt: string | null;
   customData?: CustomFieldValue[];
   documents?: ClinicalDocument[];
+  biologicalTests?: Array<{ name: string; instructions?: string }>;
+  radiologicalTests?: Array<{ name: string; modality?: string; indication?: string }>;
+  medicalCertificate?: MedicalCertificateData | null;
+  referralRequest?: ReferralRequestData | null;
+  additionalActs?: Array<{ name: string; fee: number; isRefundable?: boolean }>;
   medicines: { name: string; instructions: string }[];
 }
 
@@ -2478,6 +2483,29 @@ export default function ConsultationClient({
                         </div>
                       )}
 
+                      {pv.notes && (
+                        <div>
+                          <span className="font-bold text-slate-700 block mb-0.5">Notes &amp; Consignes :</span>
+                          <p className="text-slate-700 leading-relaxed whitespace-pre-line">{pv.notes}</p>
+                        </div>
+                      )}
+
+                      {pv.customData && pv.customData.filter((c) => String(c.value ?? "").trim() !== "").length > 0 && (
+                        <div className="pt-2 border-t border-slate-100">
+                          <span className="font-bold text-slate-700 block mb-1.5">Données complémentaires :</span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {pv.customData
+                              .filter((c) => String(c.value ?? "").trim() !== "")
+                              .map((c, cIdx) => (
+                                <div key={cIdx} className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-200/70">
+                                  <span className="text-[10px] font-semibold text-slate-500 block">{c.label}</span>
+                                  <span className="text-slate-900 font-medium">{String(c.value)}</span>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      )}
+
                       {pv.medicines.length > 0 && (
                         <div className="pt-2 border-t border-slate-100">
                           <div className="flex items-center justify-between mb-1.5">
@@ -2503,6 +2531,71 @@ export default function ConsultationClient({
                         </div>
                       )}
 
+                      {((pv.biologicalTests && pv.biologicalTests.length > 0) ||
+                        (pv.radiologicalTests && pv.radiologicalTests.length > 0)) && (
+                        <div className="pt-2 border-t border-slate-100 space-y-2">
+                          {pv.biologicalTests && pv.biologicalTests.length > 0 && (
+                            <div>
+                              <span className="font-bold text-slate-700 block mb-1">Bilans biologiques prescrits :</span>
+                              <ul className="space-y-0.5">
+                                {pv.biologicalTests.map((b, bIdx) => (
+                                  <li key={bIdx} className="flex items-baseline gap-1.5">
+                                    <span className="text-emerald-600">•</span>
+                                    <span className="font-semibold text-slate-900">{b.name}</span>
+                                    {b.instructions && <span className="text-slate-500">— {b.instructions}</span>}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {pv.radiologicalTests && pv.radiologicalTests.length > 0 && (
+                            <div>
+                              <span className="font-bold text-slate-700 block mb-1">Examens radiologiques prescrits :</span>
+                              <ul className="space-y-0.5">
+                                {pv.radiologicalTests.map((r, rIdx) => (
+                                  <li key={rIdx} className="flex items-baseline gap-1.5">
+                                    <span className="text-sky-600">•</span>
+                                    <span className="font-semibold text-slate-900">{r.name}</span>
+                                    {r.modality && <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 font-semibold">{r.modality}</span>}
+                                    {r.indication && <span className="text-slate-500">— {r.indication}</span>}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {pv.medicalCertificate && (
+                        <div className="pt-2 border-t border-slate-100">
+                          <span className="font-bold text-slate-700 block mb-1">
+                            Certificat médical ({pv.medicalCertificate.type}) :
+                          </span>
+                          <p className="text-slate-700 bg-teal-50/60 border border-teal-200/70 rounded-lg p-2.5 whitespace-pre-line">
+                            {pv.medicalCertificate.body}
+                          </p>
+                        </div>
+                      )}
+
+                      {pv.referralRequest && (
+                        <div className="pt-2 border-t border-slate-100">
+                          <span className="font-bold text-slate-700 block mb-1">
+                            Demande / Lettre confrère ({pv.referralRequest.type}) :
+                          </span>
+                          <div className="text-slate-700 bg-sky-50/60 border border-sky-200/70 rounded-lg p-2.5 space-y-1">
+                            {pv.referralRequest.recipient && (
+                              <p><strong>Destinataire :</strong> {pv.referralRequest.recipient}</p>
+                            )}
+                            {pv.referralRequest.requestedExam && (
+                              <p><strong>Examen / Objet :</strong> {pv.referralRequest.requestedExam}</p>
+                            )}
+                            {pv.referralRequest.clinicalContext && (
+                              <p className="whitespace-pre-line"><strong>Contexte :</strong> {pv.referralRequest.clinicalContext}</p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Documents et bilans de cette consultation passée */}
                       {pv.documents && pv.documents.length > 0 && (
                         <div className="pt-2 border-t border-slate-100">
@@ -2518,7 +2611,7 @@ export default function ConsultationClient({
                               >
                                 <div>
                                   <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
-                                    <span className="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 font-bold">
+                                    <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 font-bold">
                                       {DOCUMENT_TYPE_LABELS[doc.type] || doc.type}
                                     </span>
                                     <span>{new Date(doc.createdAt).toLocaleDateString("fr-FR")}</span>

@@ -103,5 +103,8 @@ export async function canAccessArea(actor: ClinicActor | null, area: AssistantAr
   const [settings] = await db.select({ permissions: clinicSettings.secretaryPermissions })
     .from(clinicSettings).where(eq(clinicSettings.clinicId, actor.clinicId)).limit(1);
   const permissions = settings?.permissions as Record<string, boolean> | null;
+  if (area === "canAccessDirectory" || area === "canAccessStats") {
+    return permissions?.[area] === true;
+  }
   return permissions?.[area] !== false;
 }

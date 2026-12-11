@@ -33,7 +33,7 @@ export default async function DashboardIndex() {
     canAccessArea(actor, "canAccessAppointments");
   const statsScope = actor.isSubstitute
     ? getSubstituteStatsScope(actor)
-    : role === "assistant" && settings.secretaryPermissions?.canAccessStats === false
+    : role === "assistant" && settings.secretaryPermissions?.canAccessStats !== true
     ? "none"
     : "all";
   const canSeeRevenue = statsScope !== "none" || canSeePayments;

@@ -11,7 +11,7 @@ import Link from "next/link";
 import ConsultationClient from "./ConsultationClient";
 import { canConsult, canEditClinical, getClinicActor } from "@/lib/clinicActor";
 import type { LifestyleHabitsData, GynecoObstetricData } from "@/actions/patients";
-import { markConsultationActive } from "@/actions/consultation";
+import { markConsultationActive, type MedicalCertificateData, type ReferralRequestData } from "@/actions/consultation";
 
 export const dynamic = "force-dynamic";
 
@@ -139,6 +139,8 @@ export default async function ConsultationPage({
     additionalActs: Array.isArray(v.additionalActs) ? v.additionalActs : [],
     biologicalTests: Array.isArray(v.biologicalTests) ? v.biologicalTests : [],
     radiologicalTests: Array.isArray(v.radiologicalTests) ? v.radiologicalTests : [],
+    medicalCertificate: (v.medicalCertificate as MedicalCertificateData | null) || null,
+    referralRequest: (v.referralRequest as ReferralRequestData | null) || null,
     paymentStatus: v.paymentStatus,
     paymentMethod: v.paymentMethod,
     paidAt: v.paidAt ? v.paidAt.toISOString() : null,

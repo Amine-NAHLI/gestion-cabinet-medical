@@ -245,8 +245,8 @@ export default function SettingsClient({
     canAccessQueue: initialSettings.secretaryPermissions?.canAccessQueue ?? true,
     canAccessPayments: initialSettings.secretaryPermissions?.canAccessPayments ?? true,
     canAccessAppointments: initialSettings.secretaryPermissions?.canAccessAppointments ?? true,
-    canAccessDirectory: initialSettings.secretaryPermissions?.canAccessDirectory ?? true,
-    canAccessStats: initialSettings.secretaryPermissions?.canAccessStats ?? true,
+    canAccessDirectory: initialSettings.secretaryPermissions?.canAccessDirectory ?? false,
+    canAccessStats: initialSettings.secretaryPermissions?.canAccessStats ?? false,
     canAccessSettings: initialSettings.secretaryPermissions?.canAccessSettings ?? true,
   });
   const [isSavingPrivacy, setIsSavingPrivacy] = useState(false);
