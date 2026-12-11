@@ -22,6 +22,18 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  /* Bloquer le défilement de la page en arrière-plan dès qu'un popup, tiroir ou dossier est ouvert */
+  html:has(.fixed.inset-0:not(.hidden)),
+  body:has(.fixed.inset-0:not(.hidden)) {
+    overflow: hidden !important;
+    overscroll-behavior: none;
+  }
+
+  .fixed.inset-0:not(.hidden),
+  .fixed.inset-0:not(.hidden) .overflow-y-auto {
+    overscroll-behavior: contain;
+  }
+
   /* Éviter le zoom automatique sur iOS Safari lors du focus des champs */
   @media (max-width: 640px) {
     input,

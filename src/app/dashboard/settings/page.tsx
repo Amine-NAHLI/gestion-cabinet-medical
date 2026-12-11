@@ -1,21 +1,28 @@
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/authOptions";
 import { redirect } from "next/navigation";
 import { getClinicSettings } from "@/actions/settings";
 import { getPlatformSettings } from "@/actions/platform";
 import { getSubstituteSettings } from "@/actions/substitute";
+import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
 import SettingsClient from "./SettingsClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  const session = await getServerSession(authOptions);
-  const userSession = session?.user as { role?: string; isSubstitute?: boolean } | undefined;
-  const role = userSession?.role || "assistant";
-  const isSubstitute = Boolean(userSession?.isSubstitute);
+  const actor = await getClinicActor();
+  if (!actor) redirect("/login");
 
-  const [settings, platform, substituteSettings] = await Promise.all([
-    getClinicSettings(),
+  const settings = await getClinicSettings();
+  if (
+    !canAccessArea(actor, "canAccessSettings") ||
+    (actor.role === "assistant" && settings.secretaryPermissions?.canAccessSettings === false)
+  ) {
+    redirect("/dashboard");
+  }
+
+  const role = actor.role;
+  const isSubstitute = Boolean(actor.isSubstitute);
+
+  const [platform, substituteSettings] = await Promise.all([
     getPlatformSettings(),
     role === "doctor" && !isSubstitute ? getSubstituteSettings() : Promise.resolve(null),
   ]);

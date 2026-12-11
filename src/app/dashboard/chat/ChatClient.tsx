@@ -158,7 +158,7 @@ export default function ChatClient({
 
     const baseText = inputText.trim();
     const textToSend = activePostRef
-      ? `📌 [Réf. Publication : "${activePostRef}"]\n\n${baseText}`
+      ? `[Réf. Publication : "${activePostRef}"]\n\n${baseText}`
       : baseText;
 
     setIsSending(true);
@@ -436,8 +436,8 @@ export default function ChatClient({
                           {c.lastMessage ? (
                             <>
                               {c.lastMessage.isMe && <span className="text-slate-400">Vous : </span>}
-                              {c.lastMessage.content.startsWith("📌 [Réf. Publication :")
-                                ? c.lastMessage.content.replace(/^📌 \[Réf\. Publication : "[^"]*"\]\n\n/, "💬 ")
+                              {c.lastMessage.content.startsWith("[Réf. Publication :") || c.lastMessage.content.startsWith("📌 [Réf. Publication :")
+                                ? c.lastMessage.content.replace(/^(?:📌\s*)?\[Réf\. Publication : "[^"]*"\]\n\n/, "Réf. : ")
                                 : c.lastMessage.content}
                             </>
                           ) : (
@@ -447,7 +447,7 @@ export default function ChatClient({
 
                         {/* Badge rouge sur la ligne */}
                         {c.unreadCount > 0 && (
-                          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-600 text-white shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white shrink-0">
                             {c.unreadCount}
                           </span>
                         )}
@@ -561,7 +561,9 @@ export default function ChatClient({
                     });
 
                     // Détection du tag de publication
-                    const isTagged = msg.content.startsWith("📌 [Réf. Publication :");
+                    const isTagged =
+                      msg.content.startsWith("[Réf. Publication :") ||
+                      msg.content.startsWith("📌 [Réf. Publication :");
                     let quoteHeader = "";
                     let cleanBody = msg.content;
 
@@ -599,7 +601,7 @@ export default function ChatClient({
                                 <span>En réponse à une publication</span>
                               </div>
                               <p className="mt-1 italic font-semibold">
-                                {quoteHeader.replace("📌 [Réf. Publication :", "").replace(/\]$/, "").trim()}
+                                {quoteHeader.replace(/^(?:📌\s*)?\[Réf\. Publication :/, "").replace(/\]$/, "").trim()}
                               </p>
                             </div>
                           )}

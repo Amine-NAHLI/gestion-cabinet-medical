@@ -8,6 +8,7 @@ import {
   updatePrescriptionPrintSettings,
   PrescriptionPrintOptions,
   updateSecretaryPermissions,
+  updateRetroactiveHandlerRole,
   requestSubscriptionChange,
   changeOwnPassword,
 } from "@/actions/settings";
@@ -48,6 +49,7 @@ interface SettingsClientProps {
     orderNumber: string | null;
     taxId: string | null;
     defaultFee: string | null;
+    retroactiveHandlerRole?: string | null;
     consultationFields: ConsultationFieldConfig[];
     prescriptionTemplateUrl: string | null;
     prescriptionTemplateName: string | null;
@@ -231,6 +233,9 @@ export default function SettingsClient({
   const [isSavingPrintSettings, setIsSavingPrintSettings] = useState(false);
 
   // Droits et confidentialité secrétariat
+  const [retroactiveHandlerRole, setRetroactiveHandlerRole] = useState<"doctor" | "assistant">(
+    initialSettings?.retroactiveHandlerRole === "assistant" ? "assistant" : "doctor"
+  );
   const [secPermissions, setSecPermissions] = useState({
     showVitals: initialSettings.secretaryPermissions?.showVitals ?? true,
     showAntecedentsAllergies: initialSettings.secretaryPermissions?.showAntecedentsAllergies ?? true,
@@ -512,11 +517,14 @@ export default function SettingsClient({
   async function handleSavePrivacySettings() {
     setIsSavingPrivacy(true);
     try {
-      const res = await updateSecretaryPermissions(secPermissions);
-      if (res.success) {
+      const [res, resRetro] = await Promise.all([
+        updateSecretaryPermissions(secPermissions),
+        updateRetroactiveHandlerRole(retroactiveHandlerRole),
+      ]);
+      if (res.success && resRetro.success) {
         showToast("Droits et confidentialité secrétariat mis à jour.");
       } else {
-        showToast(res.error || "Erreur de sauvegarde.", "error");
+        showToast(res.error || resRetro.error || "Erreur de sauvegarde.", "error");
       }
     } finally {
       setIsSavingPrivacy(false);
@@ -621,110 +629,252 @@ export default function SettingsClient({
         )}
       </AnimatePresence>
 
-      {/* Onglets sobres à soulignement */}
-      <div className="border-b border-slate-200/90 flex flex-wrap items-center gap-1">
-        <button
-          type="button"
-          onClick={() => setActiveTab("general")}
-          className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
-            activeTab === "general"
-              ? "border-slate-900 text-slate-900 font-semibold"
-              : "border-transparent text-slate-500 font-medium hover:text-slate-800"
-          }`}
-        >
-          <span className="material-symbols-outlined text-[17px]">business</span>
-          <span>Infos du cabinet</span>
-        </button>
+      {/* Disposition moderne en 2 colonnes : Menu latéral compact + Grande zone de contenu aérée */}
+      <div className="flex flex-col lg:flex-row gap-5 items-start">
+        {/* Barre de navigation latérale compacte des paramètres */}
+        <aside className="w-full lg:w-52 shrink-0 lg:sticky lg:top-6">
+          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-2.5 space-y-3.5">
+            {/* Groupe 1 : Cabinet & Compte */}
+            <div className="space-y-0.5">
+              <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Cabinet
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab("general")}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                  activeTab === "general"
+                    ? "bg-slate-900 text-white shadow-xs"
+                    : "text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <span
+                  className={`material-symbols-outlined text-[17px] shrink-0 ${
+                    activeTab === "general" ? "text-white" : "text-slate-500"
+                  }`}
+                >
+                  business
+                </span>
+                <span className="text-xs font-semibold truncate">
+                  {isDoctor ? "Profil & Coordonnées" : "Sécurité"}
+                </span>
+              </button>
+            </div>
 
-        {isDoctor && (
-          <>
-            <button
-              type="button"
-              onClick={() => setActiveTab("fields")}
-              className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
-                activeTab === "fields"
-                  ? "border-slate-900 text-slate-900 font-semibold"
-                  : "border-transparent text-slate-500 font-medium hover:text-slate-800"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[17px]">dynamic_form</span>
-              <span>Cases fiche patient</span>
-              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-semibold tabular-nums">
-                {fields.length}
-              </span>
-            </button>
+            {isDoctor && (
+              <>
+                {/* Groupe 2 : Pratique Clinique */}
+                <div className="space-y-0.5">
+                  <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Pratique
+                  </p>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab("template")}
-              className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
-                activeTab === "template"
-                  ? "border-slate-900 text-slate-900 font-semibold"
-                  : "border-transparent text-slate-500 font-medium hover:text-slate-800"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[17px]">description</span>
-              <span>Modèle & Format d'ordonnance</span>
-              {templateUrl && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
-            </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("fields")}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                      activeTab === "fields"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`material-symbols-outlined text-[17px] shrink-0 ${
+                          activeTab === "fields" ? "text-white" : "text-slate-500"
+                        }`}
+                      >
+                        dynamic_form
+                      </span>
+                      <span className="text-xs font-semibold truncate">Consultation</span>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
+                        activeTab === "fields"
+                          ? "bg-white/20 text-white"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {fields.length}
+                    </span>
+                  </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab("privacy")}
-              className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
-                activeTab === "privacy"
-                  ? "border-slate-900 text-slate-900 font-semibold"
-                  : "border-transparent text-slate-500 font-medium hover:text-slate-800"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[17px]">security</span>
-              <span>Confidentialité Secrétariat</span>
-            </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("template")}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                      activeTab === "template"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`material-symbols-outlined text-[17px] shrink-0 ${
+                          activeTab === "template" ? "text-white" : "text-slate-500"
+                        }`}
+                      >
+                        description
+                      </span>
+                      <span className="text-xs font-semibold truncate">Ordonnances</span>
+                    </div>
+                    {templateUrl && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                    )}
+                  </button>
+                </div>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab("substitute")}
-              className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
-                activeTab === "substitute"
-                  ? "border-slate-900 text-slate-900 font-semibold"
-                  : "border-transparent text-slate-500 font-medium hover:text-slate-800"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[17px]">badge</span>
-              <span>Médecin Remplaçant</span>
-              {subEnabled && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
-            </button>
-          </>
-        )}
+                {/* Groupe 3 : Équipe & Accès */}
+                <div className="space-y-0.5">
+                  <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Équipe
+                  </p>
 
-        {/* ONGLET 4 : ABONNEMENT (VISIBLE PAR LE PRATICIEN) */}
-        {isDoctor && (
-          <button
-            type="button"
-            onClick={() => setActiveTab("subscription")}
-            className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-[13px] border-b-2 -mb-px transition cursor-pointer whitespace-nowrap ${
-              activeTab === "subscription"
-                ? "border-slate-900 text-slate-900 font-semibold"
-                : "border-transparent text-slate-500 font-medium hover:text-slate-800"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[17px]">verified</span>
-            <span>Mon Abonnement</span>
-            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-              initialSettings.subscription?.plan === 'standard'
-                ? 'bg-sky-100 text-sky-800'
-                : 'bg-emerald-100 text-emerald-800'
-            }`}>
-              {initialSettings.subscription?.plan === 'standard' ? 'Standard' : 'Pro'}
-            </span>
-          </button>
-        )}
-      </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("privacy")}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                      activeTab === "privacy"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[17px] shrink-0 ${
+                        activeTab === "privacy" ? "text-white" : "text-slate-500"
+                      }`}
+                    >
+                      security
+                    </span>
+                    <span className="text-xs font-semibold truncate">Secrétariat</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("substitute")}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                      activeTab === "substitute"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`material-symbols-outlined text-[17px] shrink-0 ${
+                          activeTab === "substitute" ? "text-white" : "text-slate-500"
+                        }`}
+                      >
+                        badge
+                      </span>
+                      <span className="text-xs font-semibold truncate">Remplaçant</span>
+                    </div>
+                    {subEnabled && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                    )}
+                  </button>
+                </div>
+
+                {/* Groupe 4 : Abonnement */}
+                <div className="space-y-0.5">
+                  <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Offre
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("subscription")}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                      activeTab === "subscription"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`material-symbols-outlined text-[17px] shrink-0 ${
+                          activeTab === "subscription" ? "text-white" : "text-slate-500"
+                        }`}
+                      >
+                        verified
+                      </span>
+                      <span className="text-xs font-semibold truncate">Abonnement</span>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
+                        activeTab === "subscription"
+                          ? "bg-white/20 text-white"
+                          : initialSettings.subscription?.plan === "standard"
+                          ? "bg-sky-100 text-sky-800"
+                          : "bg-emerald-100 text-emerald-800"
+                      }`}
+                    >
+                      {initialSettings.subscription?.plan === "standard" ? "Std" : "Pro"}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </aside>
+
+        {/* Zone principale de contenu */}
+        <div className="flex-1 min-w-0 w-full space-y-6">
+          {/* En-tête contextuel de la section active */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 px-5 sm:px-6 py-4 shadow-2xs flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-800 flex items-center justify-center shrink-0">
+                <span className="material-symbols-outlined text-[20px]">
+                  {activeTab === "general"
+                    ? "business"
+                    : activeTab === "fields"
+                    ? "dynamic_form"
+                    : activeTab === "template"
+                    ? "description"
+                    : activeTab === "privacy"
+                    ? "security"
+                    : activeTab === "substitute"
+                    ? "badge"
+                    : "verified"}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                  {activeTab === "general"
+                    ? isDoctor
+                      ? "Profil, Coordonnées & Sécurité"
+                      : "Sécurité de votre compte"
+                    : activeTab === "fields"
+                    ? "Constructeur de la Fiche Consultation"
+                    : activeTab === "template"
+                    ? "Modèle & Format d'Ordonnance"
+                    : activeTab === "privacy"
+                    ? "Confidentialité Secrétariat & Rattrapage"
+                    : activeTab === "substitute"
+                    ? "Médecin Remplaçant"
+                    : "Mon Abonnement & Archives"}
+                </h2>
+                <p className="text-xs text-slate-500 truncate mt-0.5">
+                  {activeTab === "general"
+                    ? isDoctor
+                      ? "Informations affichées sur vos documents médicaux, tarif par défaut et mot de passe."
+                      : "Modifiez votre mot de passe personnel en toute sécurité."
+                    : activeTab === "fields"
+                    ? "Personnalisez les constantes vitales et les rubriques de votre examen clinique."
+                    : activeTab === "template"
+                    ? "Configurez votre papier à en-tête, modèle image/PDF et options d'impression."
+                    : activeTab === "privacy"
+                    ? "Contrôlez les accès de votre assistante et le traitement des dossiers antérieurs."
+                    : activeTab === "substitute"
+                    ? "Créez un accès temporaire limité et filtré pour votre confrère remplaçant."
+                    : "Consultez votre formule active, son échéance et vos options d'archivage."}
+                </p>
+              </div>
+            </div>
+          </div>
 
       {/* ============================================================
           ONGLET 1 : COORDONNÉES DU CABINET & PROFIL
          ============================================================ */}
-      {activeTab === "general" && (
+      {activeTab === "general" && isDoctor && (
         <form
           onSubmit={handleSaveGeneral}
           className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(16,24,40,0.04)] divide-y divide-slate-200/80"
@@ -981,7 +1131,7 @@ export default function SettingsClient({
       {activeTab === "general" && (
         <form
           onSubmit={handleChangeOwnPassword}
-          className="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(16,24,40,0.04)] divide-y divide-slate-200/80 max-w-4xl"
+          className="bg-white rounded-2xl border border-slate-200/90 shadow-xs divide-y divide-slate-200/80"
         >
           <div className="p-5 sm:p-6 space-y-4">
             <div className="flex items-center gap-2.5">
@@ -1437,7 +1587,7 @@ export default function SettingsClient({
                 type="button"
                 onClick={handleSavePrintSettings}
                 disabled={isSavingPrintSettings}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <span>{isSavingPrintSettings ? "Enregistrement..." : "Enregistrer ce format"}</span>
                 <span className="material-symbols-outlined text-[15px]">check</span>
@@ -2059,7 +2209,7 @@ export default function SettingsClient({
           ONGLET CONFIDENTIALITÉ SECRÉTARIAT (RÉSERVÉ AU MÉDECIN)
          ============================================================ */}
       {activeTab === "privacy" && isDoctor && (
-        <div className="max-w-3xl space-y-5">
+        <div className="w-full space-y-6">
           <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-2xs space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
               <div className="flex items-start gap-3">
@@ -2202,6 +2352,51 @@ export default function SettingsClient({
               </div>
             </div>
 
+            <div className="pt-4 border-t border-slate-100 space-y-3">
+              <div>
+                <h3 className="text-xs font-bold text-slate-900">
+                  Saisie des consultations rétroactives (dates passées)
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Lorsque l&apos;assistante enregistre un patient avec une date passée (rattrapage d&apos;absence), choisissez qui complète le dossier de consultation et le règlement associé.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  {
+                    value: "doctor" as const,
+                    title: "Médecin uniquement",
+                    desc: "L'onglet « Rattrapage dossiers » s'affiche chez vous dès qu'un ancien patient est enregistré.",
+                  },
+                  {
+                    value: "assistant" as const,
+                    title: "Assistante (secrétariat)",
+                    desc: "L'onglet « Rattrapage dossiers » s'affiche chez votre assistante pour saisir les dossiers papier passés.",
+                  },
+                ].map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setRetroactiveHandlerRole(opt.value)}
+                    className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                      retroactiveHandlerRole === opt.value
+                        ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                        : "bg-white text-slate-800 border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{opt.title}</p>
+                    <p
+                      className={`text-[11px] mt-1 leading-snug ${
+                        retroactiveHandlerRole === opt.value ? "text-slate-300" : "text-slate-500"
+                      }`}
+                    >
+                      {opt.desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
               <span className="material-symbols-outlined text-amber-700 text-[18px] shrink-0 mt-0.5">
                 verified_user
@@ -2218,7 +2413,7 @@ export default function SettingsClient({
           ONGLET MÉDECIN REMPLAÇANT (VACANCES & DÉLÉGATION TEMPORAIRE)
          ============================================================ */}
       {activeTab === "substitute" && isDoctor && (
-        <div className="max-w-3xl space-y-5">
+        <div className="w-full space-y-6">
           <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/90 shadow-2xs space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
               <div className="flex items-start gap-3">
@@ -3003,6 +3198,8 @@ export default function SettingsClient({
           </div>
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 }
