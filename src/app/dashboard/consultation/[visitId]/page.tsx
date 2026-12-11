@@ -120,12 +120,8 @@ export default async function ConsultationPage({
     );
   }
 
-  const visiblePreviousVisits =
-    user.isSubstitute && user.substitutePermissions?.canViewHistory === false
-      ? previousVisitsRaw.filter((v) => v.performedByUserId === Number(user.id || 0))
-      : previousVisitsRaw;
-
-  const pastVisits = visiblePreviousVisits.map((v) => ({
+  // Pendant une consultation active, le praticien (y compris remplaçant) doit pouvoir consulter l'historique médical du patient qu'il examine
+  const pastVisits = previousVisitsRaw.map((v) => ({
     id: v.id,
     date: v.createdAt.toISOString(),
     status: v.status,
