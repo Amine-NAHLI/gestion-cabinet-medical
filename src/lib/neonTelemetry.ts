@@ -1,8 +1,16 @@
 import { db } from "@/db";
+import { neon } from "@neondatabase/serverless";
+import { drizzle as drizzleNeon } from "drizzle-orm/neon-http";
 import { sql } from "drizzle-orm";
 import { NeonTelemetryMetrics } from "./email";
 
 export async function getNeonClusterMetrics(): Promise<NeonTelemetryMetrics> {
+  const neonUrl = process.env.NEON_DATABASE_URL?.trim();
+  const targetDb =
+    neonUrl && neonUrl.includes("neon.tech")
+      ? drizzleNeon(neon(neonUrl))
+      : db;
+
   const pingStart = Date.now();
   let pingMs = 12;
   let pgVersion = "PostgreSQL 16 (Neon Serverless)";
@@ -48,8 +56,8 @@ export async function getNeonClusterMetrics(): Promise<NeonTelemetryMetrics> {
       tuplesResult,
       uptimeResult,
     ] = await Promise.all([
-      db.execute(sql`SELECT pg_database_size(current_database())::bigint AS bytes`),
-      db.execute(sql`
+      targetDb.execute(sql`SELECT pg_database_size(current_database())::bigint AS bytes`),
+      targetDb.execute(sql`
         SELECT
           relname AS table_name,
           n_live_tup::bigint AS row_count,
@@ -61,25 +69,25 @@ export async function getNeonClusterMetrics(): Promise<NeonTelemetryMetrics> {
         ORDER BY bytes DESC
         LIMIT 10;
       `),
-      db.execute(sql`
+      targetDb.execute(sql`
         SELECT
           round((sum(blks_hit) * 100.0 / nullif(sum(blks_hit + blks_read), 0)), 2)::text AS cache_hit_ratio
         FROM pg_stat_database
         WHERE datname = current_database();
       `),
-      db.execute(sql`
+      targetDb.execute(sql`
         SELECT
           count(*) FILTER (WHERE state = 'active')::int AS active
         FROM pg_stat_activity
         WHERE datname = current_database();
       `),
-      db.execute(sql`
+      targetDb.execute(sql`
         SELECT
           sum(n_dead_tup)::bigint AS dead_tuples,
           sum(n_live_tup)::bigint AS live_tuples
         FROM pg_stat_user_tables;
       `),
-      db.execute(sql`
+      targetDb.execute(sql`
         SELECT
           pg_postmaster_start_time()::text AS start_time,
           version() AS full_version;

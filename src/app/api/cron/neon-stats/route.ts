@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getNeonClusterMetrics } from "@/lib/neonTelemetry";
-import { sendNeonTelemetryReportEmail } from "@/lib/email";
+import { sendNeonTelemetryReportEmail, VpsSyncReport } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+async function handleCron(req: NextRequest) {
   try {
     const authHeader = req.headers.get("authorization");
     const cronSecret = process.env.CRON_SECRET?.trim();
@@ -26,16 +26,28 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    let syncReport: VpsSyncReport | undefined;
+    if (req.method === "POST") {
+      try {
+        const body = await req.json();
+        if (body?.syncReport && typeof body.syncReport === "object") {
+          syncReport = body.syncReport as VpsSyncReport;
+        }
+      } catch {
+        // Ignorer si aucun JSON fourni
+      }
+    }
+
     // Récupérer les métriques réelles du cluster Neon PostgreSQL
     const metrics = await getNeonClusterMetrics();
 
     // Déterminer si le seuil critique de 80% est dépassé
     const isStorageSaturated = metrics.storage.percentUsed >= 80;
     const isComputeSaturated = metrics.compute.percentUsed >= 80;
-    const isCritical = isStorageSaturated || isComputeSaturated;
+    const isCritical = isStorageSaturated || isComputeSaturated || syncReport?.status === "error";
 
-    // Expédier l'email de rapport (ou alerte critique)
-    const emailResult = await sendNeonTelemetryReportEmail(metrics, isCritical);
+    // Expédier l'email de rapport (avec bilan de synchro VPS -> Neon + état Neon)
+    const emailResult = await sendNeonTelemetryReportEmail(metrics, isCritical, syncReport);
 
     return NextResponse.json({
       success: true,
@@ -63,4 +75,12 @@ export async function GET(req: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+export async function GET(req: NextRequest) {
+  return handleCron(req);
+}
+
+export async function POST(req: NextRequest) {
+  return handleCron(req);
 }

@@ -199,9 +199,21 @@ export interface NeonTelemetryMetrics {
   timestamp?: string;
 }
 
+export interface VpsSyncReport {
+  status: "success" | "error";
+  syncedAt: string;
+  durationSeconds?: number;
+  dumpSizeKb?: number;
+  patientsCount?: number;
+  visitsCount?: number;
+  appointmentsCount?: number;
+  errorMessage?: string;
+}
+
 export async function sendNeonTelemetryReportEmail(
   metrics: NeonTelemetryMetrics,
-  isAlert: boolean = false
+  isAlert: boolean = false,
+  syncReport?: VpsSyncReport
 ) {
   const apiKey = process.env.RESEND_API_KEY?.trim();
   const receiverEmail = process.env.ADMIN_NOTIFICATION_EMAIL?.trim() || "nahli-ami@upf.ac.ma";
@@ -288,6 +300,20 @@ export async function sendNeonTelemetryReportEmail(
           <p style="margin: 0 0 18px; font-size: 13px; color: #475569;">
             Rapport généré le <strong>${dateFormatted} à ${timeFormatted}</strong>. Voici l'état de consommation de votre cluster PostgreSQL Serverless Neon :
           </p>
+
+          ${syncReport ? `
+          <div style="margin: 0 0 18px; padding: 14px 16px; border-radius: 14px; border: 1px solid ${syncReport.status === "success" ? "#a7f3d0" : "#fecaca"}; background-color: ${syncReport.status === "success" ? "#ecfdf5" : "#fef2f2"};">
+            <div style="font-size: 12px; font-weight: 700; color: ${syncReport.status === "success" ? "#065f46" : "#991b1b"}; margin-bottom: 6px;">
+              ${syncReport.status === "success" ? "Synchronisation VPS vers Neon : Réussie" : "Synchronisation VPS vers Neon : Échec"}
+            </div>
+            <div style="font-size: 12px; color: #334155; line-height: 1.55;">
+              <div><strong>Exécutée le :</strong> ${new Date(syncReport.syncedAt).toLocaleString("fr-FR")}</div>
+              ${syncReport.durationSeconds !== undefined ? `<div><strong>Durée :</strong> ${syncReport.durationSeconds} s${syncReport.dumpSizeKb !== undefined ? ` • <strong>Taille dump :</strong> ${syncReport.dumpSizeKb} Ko` : ""}</div>` : ""}
+              ${syncReport.patientsCount !== undefined ? `<div><strong>Données répliquées :</strong> ${syncReport.patientsCount} patients • ${syncReport.visitsCount ?? 0} consultations • ${syncReport.appointmentsCount ?? 0} rendez-vous</div>` : ""}
+              ${syncReport.errorMessage ? `<div style="color: #b91c1c; margin-top: 4px;"><strong>Détail :</strong> ${syncReport.errorMessage}</div>` : ""}
+            </div>
+          </div>
+          ` : ""}
 
           <!-- GRILLE KPI STOCKAGE & COMPUTE -->
           <div class="kpi-grid">
