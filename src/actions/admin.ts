@@ -693,65 +693,65 @@ export async function adminCreateClinicAndUsers(input: AdminCreateClinicInput) {
   // Le mot de passe saisi par l'admin est commun aux deux comptes initiaux.
   const initialPasswordHash = await bcrypt.hash(initialPassword, 10);
 
-  // 1. Créer le cabinet
-  const [newClinic] = await db
-    .insert(clinics)
-    .values({
-      name: cleanClinicName,
-      slug: candidateSlug,
-      city: cleanCity,
-      address: cleanAddress,
+  // 1. Création atomique dans une transaction
+  const newClinic = await db.transaction(async (tx) => {
+    const [createdClinic] = await tx
+      .insert(clinics)
+      .values({
+        name: cleanClinicName,
+        slug: candidateSlug,
+        city: cleanCity,
+        address: cleanAddress,
+        phone: cleanDoctorPhone,
+        status: "active",
+        isCommunityMember: false,
+      })
+      .returning({ id: clinics.id });
+
+    await tx.insert(users).values({
+      clinicId: createdClinic.id,
+      name: cleanDoctorName,
+      email: cleanDoctorEmail,
+      password: initialPasswordHash,
+      role: "doctor",
       phone: cleanDoctorPhone,
       status: "active",
-      isCommunityMember: false,
-    })
-    .returning({ id: clinics.id });
+      isOnboarded: false,
+    });
 
-  // 2. Créer l'utilisateur Médecin (isOnboarded: false pour qu'il configure son profil à sa 1ère connexion)
-  await db.insert(users).values({
-    clinicId: newClinic.id,
-    name: cleanDoctorName,
-    email: cleanDoctorEmail,
-    password: initialPasswordHash,
-    role: "doctor",
-    phone: cleanDoctorPhone,
-    status: "active",
-    isOnboarded: false,
+    await tx.insert(users).values({
+      clinicId: createdClinic.id,
+      name: cleanAssistantName,
+      email: cleanAssistantEmail,
+      password: initialPasswordHash,
+      role: "assistant",
+      status: "active",
+      isOnboarded: false,
+    });
+
+    await tx.insert(clinicSettings).values({
+      clinicId: createdClinic.id,
+      clinicName: cleanClinicName,
+      doctorName: cleanDoctorName,
+      specialty: cleanSpecialty,
+      phone: cleanDoctorPhone || "",
+      email: cleanDoctorEmail,
+      city: cleanCity,
+      address: cleanAddress || "",
+      orderNumber: "",
+      taxId: "",
+      defaultFee: "250.00",
+    });
+
+    if (input.requestId) {
+      await tx
+        .update(onboardingRequests)
+        .set({ status: "approved" })
+        .where(eq(onboardingRequests.id, input.requestId));
+    }
+
+    return createdClinic;
   });
-
-  // 3. Créer l'utilisateur Assistante (obligatoire)
-  await db.insert(users).values({
-    clinicId: newClinic.id,
-    name: cleanAssistantName,
-    email: cleanAssistantEmail,
-    password: initialPasswordHash,
-    role: "assistant",
-    status: "active",
-    isOnboarded: false,
-  });
-
-  // 4. Initialiser les paramètres du cabinet
-  await db.insert(clinicSettings).values({
-    clinicId: newClinic.id,
-    clinicName: cleanClinicName,
-    doctorName: cleanDoctorName,
-    specialty: cleanSpecialty,
-    phone: cleanDoctorPhone || "",
-    email: cleanDoctorEmail,
-    city: cleanCity,
-    address: cleanAddress || "",
-    orderNumber: "",
-    taxId: "",
-    defaultFee: "250.00",
-  });
-
-  // 5. Si créé à partir d'une demande, marquer la demande comme validée
-  if (input.requestId) {
-    await db
-      .update(onboardingRequests)
-      .set({ status: "approved" })
-      .where(eq(onboardingRequests.id, input.requestId));
-  }
 
   revalidatePath("/admin");
 
@@ -834,28 +834,30 @@ export async function adminDeleteClinic(clinicId: number) {
     .where(eq(users.clinicId, clinicId));
 
   const userIds = clinicUsers.map((u) => u.id);
-  if (userIds.length > 0) {
-    await db.delete(communityMessages).where(
-      or(
-        inArray(communityMessages.senderDoctorId, userIds),
-        inArray(communityMessages.receiverDoctorId, userIds)
-      )
-    );
-  }
+  await db.transaction(async (tx) => {
+    if (userIds.length > 0) {
+      await tx.delete(communityMessages).where(
+        or(
+          inArray(communityMessages.senderDoctorId, userIds),
+          inArray(communityMessages.receiverDoctorId, userIds)
+        )
+      );
+    }
 
-  // 2. Suppression ordonnée et complète de TOUTES les données de ce cabinet (patients, visites, etc.)
-  await db.delete(clinicMessages).where(eq(clinicMessages.clinicId, clinicId));
-  await db.delete(communityPosts).where(eq(communityPosts.clinicId, clinicId));
-  await db.delete(prescriptions).where(eq(prescriptions.clinicId, clinicId));
-  await db.delete(visits).where(eq(visits.clinicId, clinicId));
-  await db.delete(appointments).where(eq(appointments.clinicId, clinicId));
-  await db.delete(patients).where(eq(patients.clinicId, clinicId));
-  await db.delete(customMedications).where(eq(customMedications.clinicId, clinicId));
-  await db.delete(clinicSettings).where(eq(clinicSettings.clinicId, clinicId));
-  await db
-    .delete(users)
-    .where(and(eq(users.clinicId, clinicId), ne(users.role, "superadmin")));
-  await db.delete(clinics).where(eq(clinics.id, clinicId));
+    // 2. Suppression ordonnée et complète de TOUTES les données de ce cabinet
+    await tx.delete(clinicMessages).where(eq(clinicMessages.clinicId, clinicId));
+    await tx.delete(communityPosts).where(eq(communityPosts.clinicId, clinicId));
+    await tx.delete(prescriptions).where(eq(prescriptions.clinicId, clinicId));
+    await tx.delete(visits).where(eq(visits.clinicId, clinicId));
+    await tx.delete(appointments).where(eq(appointments.clinicId, clinicId));
+    await tx.delete(patients).where(eq(patients.clinicId, clinicId));
+    await tx.delete(customMedications).where(eq(customMedications.clinicId, clinicId));
+    await tx.delete(clinicSettings).where(eq(clinicSettings.clinicId, clinicId));
+    await tx
+      .delete(users)
+      .where(and(eq(users.clinicId, clinicId), ne(users.role, "superadmin")));
+    await tx.delete(clinics).where(eq(clinics.id, clinicId));
+  });
 
   revalidatePath("/admin");
   return {
@@ -958,10 +960,13 @@ export async function adminUpdateUser(
   if (data.status !== undefined) updateFields.status = data.status;
   if (data.bio !== undefined) updateFields.bio = data.bio?.trim() || null;
 
-  await db.update(users).set(updateFields).where(eq(users.id, userId));
-
-  revalidatePath("/admin");
-  return { success: true, message: "Profil utilisateur mis à jour avec succès !" };
+  try {
+    await db.update(users).set(updateFields).where(eq(users.id, userId));
+    revalidatePath("/admin");
+    return { success: true, message: "Profil utilisateur mis à jour avec succès !" };
+  } catch (err: any) {
+    return { error: `Erreur lors de la mise à jour : ${err?.message || "contrainte violée"}` };
+  }
 }
 
 // 4. Suppression définitive d'un utilisateur individuel (avec suppression totale du cabinet si médecin)
@@ -1046,10 +1051,13 @@ export async function adminUpdateClinic(
   if (data.isCommunityMember !== undefined) updateFields.isCommunityMember = !!data.isCommunityMember;
   if (data.status !== undefined) updateFields.status = data.status;
 
-  await db.update(clinics).set(updateFields).where(eq(clinics.id, clinicId));
-
-  revalidatePath("/admin");
-  return { success: true, message: "Informations du cabinet mises à jour avec succès !" };
+  try {
+    await db.update(clinics).set(updateFields).where(eq(clinics.id, clinicId));
+    revalidatePath("/admin");
+    return { success: true, message: "Informations du cabinet mises à jour avec succès !" };
+  } catch (err: any) {
+    return { error: `Erreur lors de la mise à jour : ${err?.message || "slug ou nom déjà utilisé"}` };
+  }
 }
 
 // 6. Explorateur dynamique de tables
@@ -1107,8 +1115,10 @@ export async function adminGetTableRecords(
     const total = Number((countResult as any)?.[0]?.total ?? (countResult as any)?.rows?.[0]?.total ?? 0);
 
     // 3. Lignes paginées
+    const safePageSize = Number.isSafeInteger(pageSize) && pageSize > 0 && pageSize <= 100 ? pageSize : 15;
+    const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
     const rowsResult = await db.execute(
-      sql.raw(`SELECT * FROM "${tableName}" ORDER BY 1 DESC LIMIT ${pageSize} OFFSET ${offset}`)
+      sql.raw(`SELECT * FROM "${tableName}" ORDER BY 1 DESC LIMIT ${safePageSize} OFFSET ${safeOffset}`)
     );
     const rawRows = (rowsResult as any)?.rows || (Array.isArray(rowsResult) ? rowsResult : []);
 
@@ -1149,6 +1159,9 @@ export async function adminDeleteTableRecord(tableName: string, recordId: number
 
   if (!ALLOWED_EXPLORER_TABLES.includes(tableName as any)) {
     return { error: "Table non autorisée." };
+  }
+  if (!Number.isSafeInteger(recordId) || recordId <= 0) {
+    return { error: "Identifiant d'enregistrement invalide." };
   }
 
   try {

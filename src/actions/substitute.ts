@@ -9,6 +9,7 @@ import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import bcrypt from "bcryptjs";
 import { getClinicActor } from "@/lib/clinicActor";
+import { getLocalDateIso } from "@/lib/dateUtils";
 
 export type SubstituteScope = "none" | "own" | "all";
 
@@ -79,8 +80,7 @@ export async function getSubstituteSettings(): Promise<SubstituteConfigData> {
 
     const formatDateInput = (d: Date | null) => {
       if (!d) return "";
-      const iso = new Date(d).toISOString();
-      return iso.split("T")[0];
+      return getLocalDateIso(new Date(d));
     };
 
     const perms = (sub.substitutePermissions as Partial<SubstitutePermissions> | null) || DEFAULT_SUB_PERMISSIONS;

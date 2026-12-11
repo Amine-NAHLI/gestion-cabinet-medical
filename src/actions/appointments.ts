@@ -8,6 +8,7 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
+import { parseLocalDateYmd } from "@/lib/dateUtils";
 
 export async function createAppointment(
   patientId: number,
@@ -40,7 +41,7 @@ export async function createAppointment(
       };
     }
 
-    const targetDate = new Date(dateStr);
+    const targetDate = parseLocalDateYmd(dateStr);
     if (isNaN(targetDate.getTime())) {
       return { success: false, error: "Date de rendez-vous invalide." };
     }
@@ -130,7 +131,7 @@ export async function createNewPatientAndAppointment(formData: FormData) {
   const dateStr = formData.get("date") as string;
   const timeStr = (formData.get("time") as string || "").trim();
   const reason = (formData.get("reason") as string || "Consultation générale").trim();
-  const appointmentDate = new Date(dateStr);
+  const appointmentDate = parseLocalDateYmd(dateStr);
   if (isNaN(appointmentDate.getTime()) || !firstName || !lastName) {
     return { success: false, error: "Nom du patient ou date de rendez-vous invalide." };
   }
@@ -237,17 +238,13 @@ export async function transformAppointmentToVisit(appointmentId: number, _patien
 
     const patientId = appt.patientId;
     const appointmentDay = new Date(appt.date);
-    const today = new Date();
-    if (
-      appointmentDay.getFullYear() !== today.getFullYear() ||
-      appointmentDay.getMonth() !== today.getMonth() ||
-      appointmentDay.getDate() !== today.getDate()
-    ) {
-      return { success: false, error: "Seul un rendez-vous du jour peut être admis." };
-    }
-
+    appointmentDay.setHours(0, 0, 0, 0);
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
+    if (appointmentDay < todayStart) {
+      return { success: false, error: "Un rendez-vous passé ne peut pas être admis en salle d'attente." };
+    }
+
     const activeToday = await db
       .select({ id: visits.id })
       .from(visits)

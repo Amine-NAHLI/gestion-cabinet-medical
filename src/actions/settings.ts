@@ -24,7 +24,7 @@ async function buildDefaultSettingsForClinic(clinicId: number) {
   const doctorRows = await db
     .select()
     .from(users)
-    .where(and(eq(users.clinicId, clinicId), eq(users.role, "doctor")))
+    .where(and(eq(users.clinicId, clinicId), eq(users.role, "doctor"), eq(users.isSubstitute, false)))
     .limit(1);
 
   const c = clinicRows[0];
@@ -50,6 +50,7 @@ async function buildDefaultSettingsForClinic(clinicId: number) {
     prescriptionTemplateLayout: DEFAULT_PRESCRIPTION_LAYOUT,
     prescriptionPaperType: "full_blank" as string | null,
     prescriptionPaperSize: "a5" as string | null,
+    retroactiveHandlerRole: "doctor" as "doctor" | "assistant",
     secretaryPermissions: {
       showVitals: true,
       showAntecedentsAllergies: true,
@@ -263,25 +264,26 @@ export async function getClinicSettings(targetClinicId?: number) {
       prescriptionTemplateName: null,
       prescriptionTemplateLayout: DEFAULT_PRESCRIPTION_LAYOUT,
       secretaryPermissions: {
-        showVitals: true,
+        showVitals: false,
         showAntecedentsAllergies: false,
         showMedicalNotesDiagnosis: false,
         showPrescriptionsAndTests: false,
         showFullHistory: false,
-        canAccessQueue: true,
-        canAccessPayments: true,
-        canAccessAppointments: true,
-        canAccessDirectory: true,
-        canAccessStats: true,
-        canAccessSettings: true,
+        canAccessQueue: false,
+        canAccessPayments: false,
+        canAccessAppointments: false,
+        canAccessDirectory: false,
+        canAccessStats: false,
+        canAccessSettings: false,
       } as SecretaryPermissions,
+      retroactiveHandlerRole: "doctor",
       subscription: {
-        plan: "pro",
+        plan: "standard",
         billingCycle: "monthly",
-        planPrice: 250,
+        planPrice: 0,
         subscriptionExpiresAt: null,
-        subscriptionStatus: "active",
-        daysRemaining: 30,
+        subscriptionStatus: "inactive",
+        daysRemaining: 0,
       },
       updatedAt: new Date(),
     };
@@ -344,16 +346,16 @@ export async function updateClinicSettings(formData: FormData) {
 
   const clinicId = actor.clinicId;
 
-  const clinicName = formData.get("clinicName") as string;
-  const doctorName = formData.get("doctorName") as string;
-  const specialty = formData.get("specialty") as string;
-  const phone = formData.get("phone") as string;
-  const email = formData.get("email") as string;
-  const address = formData.get("address") as string;
-  const city = formData.get("city") as string;
-  const orderNumber = formData.get("orderNumber") as string;
-  const taxId = formData.get("taxId") as string;
-  const defaultFee = formData.get("defaultFee") as string;
+  const clinicName = String(formData.get("clinicName") || "").trim() || "Cabinet Médical";
+  const doctorName = String(formData.get("doctorName") || "").trim();
+  const specialty = String(formData.get("specialty") || "").trim() || "Médecine Générale";
+  const phone = String(formData.get("phone") || "").trim();
+  const email = String(formData.get("email") || "").trim();
+  const address = String(formData.get("address") || "").trim();
+  const city = String(formData.get("city") || "").trim();
+  const orderNumber = String(formData.get("orderNumber") || "").trim();
+  const taxId = String(formData.get("taxId") || "").trim();
+  const defaultFee = String(formData.get("defaultFee") || "").trim() || "250.00";
 
   try {
     const list = await db
@@ -707,12 +709,86 @@ export async function saveClinicAdditionalActs(actsToMerge: CustomAdditionalActI
   }
 }
 
+export async function updateRetroactiveHandlerRole(handlerRole: "doctor" | "assistant") {
+  const actor = await getClinicActor();
+  if (!actor || actor.role !== "doctor" || actor.isSubstitute) {
+    return { success: false, error: "Action réservée au médecin titulaire." };
+  }
+  const clinicId = actor.clinicId;
+  const cleanRole = handlerRole === "assistant" ? "assistant" : "doctor";
+
+  try {
+    const [existing] = await db
+      .select({ id: clinicSettings.id })
+      .from(clinicSettings)
+      .where(eq(clinicSettings.clinicId, clinicId))
+      .limit(1);
+
+    if (existing) {
+      await db
+        .update(clinicSettings)
+        .set({ retroactiveHandlerRole: cleanRole, updatedAt: new Date() })
+        .where(eq(clinicSettings.id, existing.id));
+    } else {
+      await db.insert(clinicSettings).values({
+        clinicId,
+        retroactiveHandlerRole: cleanRole,
+      });
+    }
+
+    revalidatePath("/dashboard", "layout");
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/retroactive");
+    return { success: true };
+  } catch (err) {
+    console.error("Erreur mise à jour rôle dossiers rétroactifs:", err);
+    return { success: false, error: "Impossible d'enregistrer ce paramètre." };
+  }
+}
+
+export async function saveCustomAntecedentOption(category: string, label: string) {
+  const actor = await getClinicActor();
+  if (!actor || actor.role !== "doctor" || actor.isSubstitute) return { success: false, options: {} as Record<string, string[]> };
+  const clinicId = actor.clinicId;
+  const cleanCat = category.trim();
+  const cleanLabel = label.trim();
+  if (!cleanCat || !cleanLabel) return { success: false, options: {} as Record<string, string[]> };
+
+  try {
+    const [existing] = await db
+      .select({ id: clinicSettings.id, customAntecedentOptions: clinicSettings.customAntecedentOptions })
+      .from(clinicSettings)
+      .where(eq(clinicSettings.clinicId, clinicId))
+      .limit(1);
+
+    if (!existing) return { success: false, options: {} as Record<string, string[]> };
+
+    const currentMap: Record<string, string[]> =
+      existing.customAntecedentOptions && typeof existing.customAntecedentOptions === "object"
+        ? { ...(existing.customAntecedentOptions as Record<string, string[]>) }
+        : {};
+    const prevList = Array.isArray(currentMap[cleanCat]) ? currentMap[cleanCat] : [];
+    const exists = prevList.some((item) => item.toLowerCase() === cleanLabel.toLowerCase());
+    currentMap[cleanCat] = exists ? prevList : [...prevList, cleanLabel];
+
+    await db
+      .update(clinicSettings)
+      .set({ customAntecedentOptions: currentMap, updatedAt: new Date() })
+      .where(eq(clinicSettings.id, existing.id));
+
+    return { success: true, options: currentMap };
+  } catch (err) {
+    console.error("Erreur sauvegarde option d'antécédent personnalisée:", err);
+    return { success: false, options: {} as Record<string, string[]> };
+  }
+}
+
 export async function saveCustomDocumentType(
   kind: "certificate" | "referral",
   label: string
 ) {
   const actor = await getClinicActor();
-  if (!actor || actor.role !== "doctor") return { success: false, items: [] as string[] };
+  if (!actor || actor.role !== "doctor" || actor.isSubstitute) return { success: false, items: [] as string[] };
   const clinicId = actor.clinicId;
   const cleanLabel = label.trim();
   if (!cleanLabel) return { success: false, items: [] as string[] };

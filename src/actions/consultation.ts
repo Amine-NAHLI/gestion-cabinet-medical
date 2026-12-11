@@ -1,22 +1,44 @@
 "use server";
 
 import { db } from "@/db";
-import { visits, prescriptions, customMedications, patients, appointments } from "@/db/schema";
-import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import { visits, prescriptions, customMedications, patients, appointments, clinicSettings } from "@/db/schema";
+import { eq, and, desc, inArray, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { canConsult, getClinicActor } from "@/lib/clinicActor";
 
-async function requireDoctorConsultationAccess() {
+async function requireDoctorConsultationAccess(visitId?: number) {
   const actor = await getClinicActor();
-  if (!canConsult(actor)) return { ok: false as const, error: "Consultation non autorisée." };
-  return { ok: true as const, actor: actor! };
+  if (canConsult(actor)) return { ok: true as const, actor: actor! };
+
+  if (actor && actor.role === "assistant" && visitId) {
+    const [settingsRow, visitRow] = await Promise.all([
+      db
+        .select({ retroactiveHandlerRole: clinicSettings.retroactiveHandlerRole })
+        .from(clinicSettings)
+        .where(eq(clinicSettings.clinicId, actor.clinicId))
+        .limit(1),
+      db
+        .select({ isRetroactivePending: visits.isRetroactivePending })
+        .from(visits)
+        .where(and(eq(visits.id, visitId), eq(visits.clinicId, actor.clinicId)))
+        .limit(1),
+    ]);
+    if (
+      settingsRow[0]?.retroactiveHandlerRole === "assistant" &&
+      visitRow[0]?.isRetroactivePending === true
+    ) {
+      return { ok: true as const, actor };
+    }
+  }
+
+  return { ok: false as const, error: "Consultation non autorisée." };
 }
 
 export async function updateMedicalNotes(visitId: number, formData: FormData) {
-  const auth = await requireDoctorConsultationAccess();
+  const auth = await requireDoctorConsultationAccess(visitId);
   if (!auth.ok) return { success: false, error: auth.error };
 
   const clinicId = auth.actor.clinicId;
@@ -64,7 +86,16 @@ export async function updateMedicalNotes(visitId: number, formData: FormData) {
         height,
         customData,
       })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), inArray(visits.status, ["waiting", "calling", "ready", "consulting"])))
+      .where(
+        and(
+          eq(visits.id, visitId),
+          eq(visits.clinicId, clinicId),
+          or(
+            inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
+            eq(visits.isRetroactivePending, true)
+          )
+        )
+      )
       .returning({ id: visits.id });
 
     if (!updated) return { success: false, error: "Cette consultation est déjà clôturée ou annulée." };
@@ -103,7 +134,7 @@ export async function saveMedicalDocuments(
     referralRequest?: ReferralRequestData | null;
   }
 ) {
-  const auth = await requireDoctorConsultationAccess();
+  const auth = await requireDoctorConsultationAccess(visitId);
   if (!auth.ok) return { success: false, error: auth.error };
   const clinicId = auth.actor.clinicId;
 
@@ -124,7 +155,10 @@ export async function saveMedicalDocuments(
         and(
           eq(visits.id, visitId),
           eq(visits.clinicId, clinicId),
-          inArray(visits.status, ["waiting", "calling", "ready", "consulting"])
+          or(
+            inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
+            eq(visits.isRetroactivePending, true)
+          )
         )
       )
       .returning({ id: visits.id });
@@ -145,7 +179,7 @@ export async function savePrescription(
   visitId: number,
   medicines: { name: string; instructions: string }[]
 ) {
-  const auth = await requireDoctorConsultationAccess();
+  const auth = await requireDoctorConsultationAccess(visitId);
   if (!auth.ok) return { success: false, error: auth.error };
 
   const clinicId = auth.actor.clinicId;
@@ -153,7 +187,11 @@ export async function savePrescription(
   try {
     // 1. Vérifier que la visite appartient à ce cabinet
     const visitCheck = await db
-      .select({ id: visits.id, status: visits.status })
+      .select({
+        id: visits.id,
+        status: visits.status,
+        isRetroactivePending: visits.isRetroactivePending,
+      })
       .from(visits)
       .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)))
       .limit(1);
@@ -161,7 +199,10 @@ export async function savePrescription(
     if (visitCheck.length === 0) {
       return { success: false, error: "Visite introuvable dans ce cabinet." };
     }
-    if (["finished", "cancelled"].includes(visitCheck[0].status)) {
+    if (
+      ["finished", "cancelled"].includes(visitCheck[0].status) &&
+      !visitCheck[0].isRetroactivePending
+    ) {
       return { success: false, error: "Cette consultation est déjà clôturée ou annulée." };
     }
 
@@ -219,7 +260,7 @@ export async function finishConsultation(
     additionalActs?: Array<{ id?: string; name: string; fee: any; isRefundable: boolean }>;
   }
 ) {
-  const auth = await requireDoctorConsultationAccess();
+  const auth = await requireDoctorConsultationAccess(visitId);
   if (!auth.ok) return { success: false, error: auth.error };
 
   const performedByUserId = auth.actor.id;
@@ -234,7 +275,8 @@ export async function finishConsultation(
       acts.some((act) => !Number.isFinite(Number(act.fee)) || Number(act.fee) < 0)) {
     return { success: false, error: "Montant de consultation invalide." };
   }
-  const calculatedAmount = fee == null ? amountToPay : fee + acts.reduce((sum, act) => sum + Number(act.fee), 0);
+  const actsTotal = acts.reduce((sum, act) => sum + Number(act.fee), 0);
+  const calculatedAmount = fee == null ? (amountToPay == null ? null : amountToPay + actsTotal) : fee + actsTotal;
   if (calculatedAmount == null || !Number.isFinite(calculatedAmount) || calculatedAmount < 0) {
     return { success: false, error: "Montant de consultation invalide." };
   }
@@ -257,14 +299,18 @@ export async function finishConsultation(
         status: visits.status,
         paymentStatus: visits.paymentStatus,
         paidAt: visits.paidAt,
+        date: visits.date,
+        isRetroactivePending: visits.isRetroactivePending,
       })
       .from(visits)
       .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)))
       .limit(1);
 
-    if (!existingVisit || existingVisit.status !== "consulting") {
+    if (!existingVisit || (existingVisit.status !== "consulting" && !existingVisit.isRetroactivePending)) {
       return { success: false, error: "La consultation doit être en cours pour être clôturée." };
     }
+
+    const isRetroactive = Boolean(existingVisit.isRetroactivePending);
 
     const [finishedVisit] = await db
       .update(visits)
@@ -272,16 +318,23 @@ export async function finishConsultation(
         amountToPay: finalAmount,
         consultationFee: consultationFeeVal,
         consultationIsRefundable: financialDetails?.consultationIsRefundable ?? true,
-        additionalActs: financialDetails?.additionalActs && financialDetails.additionalActs.length > 0 ? financialDetails.additionalActs : null,
+        additionalActs: !isFree && financialDetails?.additionalActs && financialDetails.additionalActs.length > 0 ? financialDetails.additionalActs : null,
         status: "finished",
-        paymentStatus: isFree ? "paid" : "pending",
+        isRetroactivePending: false,
+        paymentStatus: isRetroactive || isFree ? "paid" : "pending",
         paymentMethod: isFree ? "free" : (paymentMethod || "cash"),
-        paidAt: isFree ? new Date() : null,
+        paidAt: isRetroactive ? existingVisit.date : (isFree ? new Date() : null),
         performedByUserId,
         performedByName,
         isPerformedBySubstitute,
       })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), eq(visits.status, "consulting")))
+      .where(
+        and(
+          eq(visits.id, visitId),
+          eq(visits.clinicId, clinicId),
+          or(eq(visits.status, "consulting"), eq(visits.isRetroactivePending, true))
+        )
+      )
       .returning({ patientId: visits.patientId, createdAt: visits.createdAt, isAppointment: visits.isAppointment });
 
     if (!finishedVisit) return { success: false, error: "Cette consultation est déjà clôturée ou annulée." };
@@ -307,6 +360,8 @@ export async function finishConsultation(
     revalidatePath("/dashboard/appointments");
     revalidatePath("/dashboard/history");
     revalidatePath("/dashboard/payments");
+    revalidatePath("/dashboard/retroactive");
+    revalidatePath("/dashboard/stats");
     return { success: true };
   } catch (error) {
     console.error("Erreur clôture consultation:", error);
@@ -331,7 +386,10 @@ export async function markConsultationActive(
         and(
           eq(visits.id, visitId),
           eq(visits.clinicId, clinicId),
-          inArray(visits.status, ["waiting", "calling", "ready", "consulting"])
+          or(
+            inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
+            eq(visits.isRetroactivePending, true)
+          )
         )
       ).returning({ id: visits.id });
 
@@ -414,18 +472,18 @@ export async function addVisitDocument(
     notes?: string | null;
   }
 ) {
-  const actor = await getClinicActor();
-  if (!canConsult(actor)) return { success: false, error: "Ajout de document non autorisé." };
-  const clinicId = actor!.clinicId;
+  const auth = await requireDoctorConsultationAccess(visitId);
+  if (!auth.ok) return { success: false, error: "Ajout de document non autorisé." };
+  const clinicId = auth.actor.clinicId;
 
   try {
     const visitRes = await db
-      .select({ id: visits.id, status: visits.status })
+      .select({ id: visits.id, status: visits.status, isRetroactivePending: visits.isRetroactivePending })
       .from(visits)
       .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)))
       .limit(1);
 
-    if (visitRes.length === 0 || ["finished", "cancelled"].includes(visitRes[0].status)) {
+    if (visitRes.length === 0 || (["finished", "cancelled"].includes(visitRes[0].status) && !visitRes[0].isRetroactivePending)) {
       return { success: false, error: "Consultation introuvable." };
     }
 
@@ -443,7 +501,16 @@ export async function addVisitDocument(
     const [updated] = await db
       .update(visits)
       .set({ documents: sql`(jsonb_build_array(${JSON.stringify(newDoc)}::jsonb) || coalesce(${visits.documents}::jsonb, '[]'::jsonb))::json` })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), inArray(visits.status, ["waiting", "calling", "ready", "consulting"])))
+      .where(
+        and(
+          eq(visits.id, visitId),
+          eq(visits.clinicId, clinicId),
+          or(
+            inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
+            eq(visits.isRetroactivePending, true)
+          )
+        )
+      )
       .returning({ id: visits.id });
     if (!updated) return { success: false, error: "Consultation clôturée ou annulée." };
 
@@ -457,9 +524,9 @@ export async function addVisitDocument(
 }
 
 export async function deleteVisitDocument(visitId: number, documentId: string) {
-  const actor = await getClinicActor();
-  if (!canConsult(actor)) return { success: false, error: "Suppression de document non autorisée." };
-  const clinicId = actor!.clinicId;
+  const auth = await requireDoctorConsultationAccess(visitId);
+  if (!auth.ok) return { success: false, error: "Suppression de document non autorisée." };
+  const clinicId = auth.actor.clinicId;
 
   try {
     const visitRes = await db
@@ -480,7 +547,16 @@ export async function deleteVisitDocument(visitId: number, documentId: string) {
     const [updated] = await db
       .update(visits)
       .set({ documents: sql`(SELECT coalesce(jsonb_agg(item), '[]'::jsonb) FROM jsonb_array_elements(coalesce(${visits.documents}::jsonb, '[]'::jsonb)) AS item WHERE item->>'id' <> ${documentId})::json` })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), inArray(visits.status, ["waiting", "calling", "ready", "consulting"])))
+      .where(
+        and(
+          eq(visits.id, visitId),
+          eq(visits.clinicId, clinicId),
+          or(
+            inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
+            eq(visits.isRetroactivePending, true)
+          )
+        )
+      )
       .returning({ id: visits.id });
     if (!updated) return { success: false, error: "Consultation clôturée ou annulée." };
 

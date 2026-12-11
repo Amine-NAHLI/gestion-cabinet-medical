@@ -8,19 +8,22 @@ export async function GET(req: NextRequest) {
   try {
     const authHeader = req.headers.get("authorization");
     const cronSecret = process.env.CRON_SECRET?.trim();
-    const isVercelCron = req.headers.get("x-vercel-cron") === "1";
     const urlSecret = req.nextUrl.searchParams.get("key");
 
-    // Sécurisation de l'endpoint : vérifier le token secret si configuré
-    if (cronSecret) {
-      const isValidBearer = authHeader === `Bearer ${cronSecret}`;
-      const isValidParam = urlSecret === cronSecret;
-      if (!isValidBearer && !isValidParam && !isVercelCron) {
-        return NextResponse.json(
-          { error: "Non autorisé. Jeton CRON_SECRET manquant ou invalide." },
-          { status: 401 }
-        );
-      }
+    if (!cronSecret) {
+      return NextResponse.json(
+        { error: "CRON_SECRET non configuré sur le serveur." },
+        { status: 503 }
+      );
+    }
+
+    const isValidBearer = authHeader === `Bearer ${cronSecret}`;
+    const isValidParam = urlSecret === cronSecret;
+    if (!isValidBearer && !isValidParam) {
+      return NextResponse.json(
+        { error: "Non autorisé. Jeton CRON_SECRET manquant ou invalide." },
+        { status: 401 }
+      );
     }
 
     // Récupérer les métriques réelles du cluster Neon PostgreSQL

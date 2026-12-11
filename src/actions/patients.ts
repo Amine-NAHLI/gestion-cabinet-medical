@@ -9,7 +9,8 @@ import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { getClinicSettings } from "@/actions/settings";
 import { calculateAgeFromBirthDate } from "@/lib/ageUtils";
-import { canAccessArea, canConsult, getClinicActor } from "@/lib/clinicActor";
+import { canAccessArea, canConsult, canEditClinical, getClinicActor, getSubstituteHistoryScope } from "@/lib/clinicActor";
+import { getLocalDateIso } from "@/lib/dateUtils";
 
 async function hasActiveVisitToday(clinicId: number, patientId: number): Promise<boolean> {
   const todayStart = new Date();
@@ -29,18 +30,47 @@ async function hasActiveVisitToday(clinicId: number, patientId: number): Promise
   return existing.length > 0;
 }
 
+function resolveVisitDate(visitDateStr?: string | null):
+  | { ok: true; isPastDate: boolean; visitDate: Date }
+  | { ok: false; error: string } {
+  const clean = (visitDateStr || "").trim();
+  if (!clean) return { ok: true, isPastDate: false, visitDate: new Date() };
+
+  const todayIso = getLocalDateIso();
+  if (clean === todayIso) return { ok: true, isPastDate: false, visitDate: new Date() };
+  if (clean > todayIso) {
+    return { ok: false, error: "Pour programmer une visite à une date future, utilisez la page Rendez-vous." };
+  }
+
+  const parsed = new Date(`${clean}T12:00:00`);
+  if (isNaN(parsed.getTime())) {
+    return { ok: false, error: "Date de visite invalide." };
+  }
+  return { ok: true, isPastDate: true, visitDate: parsed };
+}
+
 export async function addPatientAndVisit(formData: FormData) {
   const actor = await getClinicActor();
   if (!await canAccessArea(actor, "canAccessQueue")) return { success: false, error: "Admission non autorisée." };
   const clinicId = actor!.clinicId;
   const assistantSettings = actor!.role === "assistant" ? await getClinicSettings(clinicId) : null;
-  const canEditMedicalFields = actor!.role !== "assistant" || assistantSettings?.secretaryPermissions?.showAntecedentsAllergies === true;
+  const canEditMedicalFields = actor!.role !== "assistant";
   const canEditVitals = actor!.role !== "assistant" || assistantSettings?.secretaryPermissions?.showVitals !== false;
 
   const firstName = (formData.get("firstName") as string || "").trim();
   const lastName = (formData.get("lastName") as string || "").trim();
   const phone = (formData.get("phone") as string || "").trim();
+  if (!firstName || !lastName || !phone) {
+    return { success: false, error: "Le nom, le prénom et le téléphone sont obligatoires." };
+  }
   const birthDate = (formData.get("birthDate") as string || "").trim() || null;
+  const visitDateInput = (formData.get("visitDate") as string || "").trim() || null;
+  const dateResolution = resolveVisitDate(visitDateInput);
+  if (!dateResolution.ok) {
+    return { success: false, error: dateResolution.error };
+  }
+  const { isPastDate, visitDate } = dateResolution;
+  const targetVisitStatus = isPastDate ? "finished" : "waiting";
   const computedAge = calculateAgeFromBirthDate(birthDate);
   const age = computedAge !== null ? computedAge : (parseInt(formData.get("age") as string) || 0);
   const mutuelle = (formData.get("mutuelle") as string || "").trim() || null;
@@ -120,9 +150,9 @@ export async function addPatientAndVisit(formData: FormData) {
             ${canEditMedicalFields ? medicationPrescribedBy : null})
           RETURNING id, clinic_id
         )
-        INSERT INTO visits (clinic_id, patient_id, status, is_appointment, blood_pressure,
+        INSERT INTO visits (clinic_id, patient_id, date, created_at, status, payment_status, is_appointment, is_retroactive_pending, blood_pressure,
           heart_rate, temperature, weight, height, documents)
-        SELECT clinic_id, id, 'waiting', false, ${canEditVitals ? bloodPressure : null},
+        SELECT clinic_id, id, ${visitDate}, ${visitDate}, ${targetVisitStatus}, 'pending', false, ${isPastDate}, ${canEditVitals ? bloodPressure : null},
           ${canEditVitals ? heartRate : null}, ${canEditVitals ? temperature : null},
           ${canEditVitals ? weight : null}, ${canEditVitals ? height : null},
           ${initialDocuments.length > 0 ? JSON.stringify(initialDocuments) : null}::json
@@ -133,20 +163,29 @@ export async function addPatientAndVisit(formData: FormData) {
       revalidatePath("/dashboard", "layout");
       revalidatePath("/dashboard/queue");
       revalidatePath("/dashboard/patients");
+      if (isPastDate) {
+        revalidatePath("/dashboard/history");
+        revalidatePath("/dashboard/payments");
+        revalidatePath("/dashboard/retroactive");
+      }
       return { success: true, patientId };
     }
 
-    // Prévenir les doubles admissions le même jour
-    if (await hasActiveVisitToday(clinicId, targetPatientId)) {
+    // Prévenir les doubles admissions le même jour (uniquement pour la file active d'aujourd'hui)
+    if (!isPastDate && await hasActiveVisitToday(clinicId, targetPatientId)) {
       return { success: false, error: "Ce patient est déjà enregistré dans la file d'attente aujourd'hui." };
     }
 
-    // Créer la visite en salle d'attente pour ce cabinet avec les constantes et documents éventuels
+    // Créer la visite (file d'attente du jour ou historique rétroactif)
     const admission = db.insert(visits).values({
       clinicId,
       patientId: targetPatientId,
-      status: "waiting",
+      date: visitDate,
+      createdAt: visitDate,
+      status: targetVisitStatus,
+      paymentStatus: "pending",
       isAppointment: false,
+      isRetroactivePending: isPastDate,
       bloodPressure: canEditVitals ? bloodPressure : null,
       heartRate: canEditVitals ? heartRate : null,
       temperature: canEditVitals ? temperature : null,
@@ -174,6 +213,11 @@ export async function addPatientAndVisit(formData: FormData) {
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
     revalidatePath("/dashboard/patients");
+    if (isPastDate) {
+      revalidatePath("/dashboard/history");
+      revalidatePath("/dashboard/payments");
+      revalidatePath("/dashboard/retroactive");
+    }
     return { success: true, patientId: targetPatientId };
   } catch (error) {
     console.error("Erreur lors de l'enregistrement du patient:", error);
@@ -184,6 +228,7 @@ export async function addPatientAndVisit(formData: FormData) {
 export async function createVisitForExistingPatient(
   patientId: number,
   options?: {
+    visitDate?: string | null;
     bloodPressure?: string | null;
     heartRate?: number | null;
     temperature?: string | null;
@@ -195,6 +240,12 @@ export async function createVisitForExistingPatient(
   const actor = await getClinicActor();
   if (!await canAccessArea(actor, "canAccessQueue")) return { success: false, error: "Admission non autorisée." };
   const clinicId = actor!.clinicId;
+
+  const dateResolution = resolveVisitDate(options?.visitDate);
+  if (!dateResolution.ok) {
+    return { success: false, error: dateResolution.error };
+  }
+  const { isPastDate, visitDate } = dateResolution;
 
   try {
     // Vérifier que le patient appartient bien à ce cabinet
@@ -208,15 +259,19 @@ export async function createVisitForExistingPatient(
       return { success: false, error: "Patient introuvable dans ce cabinet." };
     }
 
-    if (await hasActiveVisitToday(clinicId, patientId)) {
+    if (!isPastDate && await hasActiveVisitToday(clinicId, patientId)) {
       return { success: false, error: "Ce patient est déjà enregistré dans la file d'attente aujourd'hui." };
     }
 
     await db.insert(visits).values({
       clinicId,
       patientId,
-      status: "waiting",
+      date: visitDate,
+      createdAt: visitDate,
+      status: isPastDate ? "finished" : "waiting",
+      paymentStatus: "pending",
       isAppointment: false,
+      isRetroactivePending: isPastDate,
       bloodPressure: options?.bloodPressure?.trim() || null,
       heartRate: options?.heartRate && options.heartRate > 0 ? options.heartRate : null,
       temperature: options?.temperature?.trim() || null,
@@ -227,6 +282,11 @@ export async function createVisitForExistingPatient(
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
+    if (isPastDate) {
+      revalidatePath("/dashboard/history");
+      revalidatePath("/dashboard/payments");
+      revalidatePath("/dashboard/retroactive");
+    }
     return { success: true };
   } catch (error) {
     console.error("Erreur mise en file du patient existant:", error);
@@ -248,7 +308,7 @@ export async function archiveStaleQueueVisits() {
       .where(
         and(
           eq(visits.clinicId, clinicId),
-          inArray(visits.status, ["waiting", "calling", "ready"]),
+          inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
           lt(visits.createdAt, todayStart)
         )
       );
@@ -311,7 +371,7 @@ export async function searchPatients(query: string) {
 
 export async function updatePatient(patientId: number, formData: FormData) {
   const actor = await getClinicActor();
-  if (!await canAccessArea(actor, "canAccessDirectory") || actor?.isSubstitute && actor.substitutePermissions?.canEditPatientClinical !== true) {
+  if (!await canAccessArea(actor, "canAccessDirectory")) {
     return { success: false, error: "Modification du dossier non autorisée." };
   }
   const clinicId = actor!.clinicId;
@@ -319,6 +379,9 @@ export async function updatePatient(patientId: number, formData: FormData) {
   const firstName = (formData.get("firstName") as string || "").trim();
   const lastName = (formData.get("lastName") as string || "").trim();
   const phone = (formData.get("phone") as string || "").trim();
+  if (!firstName || !lastName || !phone) {
+    return { success: false, error: "Le nom, le prénom et le téléphone sont obligatoires." };
+  }
   const birthDate = (formData.get("birthDate") as string || "").trim() || null;
   const computedAge = calculateAgeFromBirthDate(birthDate);
   const age = computedAge !== null ? computedAge : (parseInt(formData.get("age") as string) || 0);
@@ -331,29 +394,11 @@ export async function updatePatient(patientId: number, formData: FormData) {
   const hasCurrentMedication = formData.get("hasCurrentMedication") === "true";
   const currentMedications = (formData.get("currentMedications") as string || "").trim() || null;
   const medicationPrescribedBy = (formData.get("medicationPrescribedBy") as string || "").trim() || null;
-
-  // Constantes initiales optionnelles mesurées par l'assistante
-  const bloodPressure = (formData.get("bloodPressure") as string || "").trim() || null;
-  const heartRate = parseInt(formData.get("heartRate") as string) || null;
-  const temperature = (formData.get("temperature") as string || "").trim() || null;
-  const weight = (formData.get("weight") as string || "").trim() || null;
-  const height = (formData.get("height") as string || "").trim() || null;
-
-  // Documents / bilans initiaux
-  let initialDocuments: any[] = [];
-  const rawDocs = formData.get("documents");
-  if (typeof rawDocs === "string" && rawDocs.trim()) {
-    try {
-      initialDocuments = JSON.parse(rawDocs);
-    } catch {
-      initialDocuments = [];
-    }
-  }
   const address = (formData.get("address") as string || "").trim() || null;
 
   try {
     const userRole = actor!.role;
-    let canEditMedicalFields = true;
+    let canEditMedicalFields = canEditClinical(actor);
     if (userRole === "assistant") {
       const settings = await getClinicSettings();
       canEditMedicalFields = Boolean(settings.secretaryPermissions?.showAntecedentsAllergies);
@@ -425,7 +470,7 @@ export async function updateWaitingVisitDetails(data: {
 
   try {
     const settings = actor!.role === "assistant" ? await getClinicSettings(clinicId) : null;
-    const canEditHistory = actor!.role !== "assistant" || settings?.secretaryPermissions?.showAntecedentsAllergies === true;
+    const canEditHistory = actor!.role !== "assistant" && (data.allergies !== undefined || data.antecedents !== undefined || data.hasCurrentMedication !== undefined);
     const canEditVitals = actor!.role !== "assistant" || settings?.secretaryPermissions?.showVitals !== false;
     const [waitingVisit] = await db.select({ patientId: visits.patientId, status: visits.status, documents: visits.documents })
       .from(visits).where(and(eq(visits.id, data.visitId), eq(visits.clinicId, clinicId))).limit(1);
@@ -457,7 +502,7 @@ export async function updateWaitingVisitDetails(data: {
           height = CASE WHEN ${canEditVitals} THEN ${data.height?.trim() || null} ELSE height END,
           documents = CASE WHEN ${Array.isArray(data.documents)} THEN ${JSON.stringify(data.documents || [])}::json ELSE documents END
         WHERE id = ${data.visitId} AND clinic_id = ${clinicId} AND patient_id = ${data.patientId}
-          AND status IN ('waiting', 'calling', 'ready', 'consulting')
+          AND status IN ('waiting', 'calling', 'ready')
         RETURNING patient_id
       ), updated_patient AS (
         UPDATE patients SET
@@ -686,11 +731,14 @@ export async function getPatientMedicalHistory(patientId: number) {
       )
       .orderBy(desc(visits.createdAt));
 
-    if (actor.isSubstitute && actor.substitutePermissions?.canViewHistory !== true &&
-        !pastVisits.some((visit) => visit.performedByUserId === actor.id)) {
+    const historyScope = actor.isSubstitute ? getSubstituteHistoryScope(actor) : "all";
+    if (historyScope === "none") {
       return { success: false, error: "Historique non accessible pendant ce remplacement." };
     }
-    const accessibleVisits = actor.isSubstitute && actor.substitutePermissions?.canViewHistory !== true
+    if (historyScope === "own" && !pastVisits.some((visit) => visit.performedByUserId === actor.id)) {
+      return { success: false, error: "Historique non accessible pendant ce remplacement." };
+    }
+    const accessibleVisits = historyScope === "own"
       ? pastVisits.filter((visit) => visit.performedByUserId === actor.id) : pastVisits;
 
     const visitIds = accessibleVisits.map((v) => v.id);
@@ -751,5 +799,100 @@ export async function getPatientMedicalHistory(patientId: number) {
   } catch (error) {
     console.error("Erreur récupération historique patient:", error);
     return { success: false, error: "Erreur lors du chargement de l'historique." };
+  }
+}
+
+export interface LifestyleHabitsData {
+  smoking?: string;
+  alcohol?: string;
+  physicalActivity?: string;
+  other?: string;
+}
+
+export interface GynecoObstetricData {
+  pregnant?: boolean;
+  breastfeeding?: boolean;
+  notes?: string;
+}
+
+export interface PatientClinicalTerrainPayload {
+  bloodGroup?: string | null;
+  allergies?: string | null;
+  antecedents?: string | null;
+  surgicalHistory?: string | null;
+  familyHistory?: string | null;
+  hasCurrentMedication?: boolean;
+  currentMedications?: string | null;
+  medicationPrescribedBy?: string | null;
+  lifestyleHabits?: LifestyleHabitsData | null;
+  gynecoObstetric?: GynecoObstetricData | null;
+}
+
+export async function updatePatientClinicalTerrain(
+  patientId: number,
+  payload: PatientClinicalTerrainPayload
+) {
+  const actor = await getClinicActor();
+  let allowed = canEditClinical(actor);
+  if (!allowed && actor?.role === "assistant") {
+    const settings = await getClinicSettings(actor.clinicId);
+    if ((settings as any)?.retroactiveHandlerRole === "assistant") {
+      const [pendingRetro] = await db
+        .select({ id: visits.id })
+        .from(visits)
+        .where(
+          and(
+            eq(visits.clinicId, actor.clinicId),
+            eq(visits.patientId, patientId),
+            eq(visits.isRetroactivePending, true)
+          )
+        )
+        .limit(1);
+      allowed = Boolean(pendingRetro);
+    }
+  }
+  if (!allowed) {
+    return { success: false, error: "Modification du terrain médical réservée au médecin." };
+  }
+  const clinicId = actor!.clinicId;
+
+  try {
+    const [updated] = await db
+      .update(patients)
+      .set({
+        bloodGroup: payload.bloodGroup !== undefined ? (payload.bloodGroup?.trim() || null) : undefined,
+        allergies: payload.allergies !== undefined ? (payload.allergies?.trim() || null) : undefined,
+        antecedents: payload.antecedents !== undefined ? (payload.antecedents?.trim() || null) : undefined,
+        surgicalHistory: payload.surgicalHistory !== undefined ? (payload.surgicalHistory?.trim() || null) : undefined,
+        familyHistory: payload.familyHistory !== undefined ? (payload.familyHistory?.trim() || null) : undefined,
+        hasCurrentMedication: payload.hasCurrentMedication !== undefined ? Boolean(payload.hasCurrentMedication) : undefined,
+        currentMedications:
+          payload.hasCurrentMedication === false
+            ? null
+            : payload.currentMedications !== undefined
+            ? payload.currentMedications?.trim() || null
+            : undefined,
+        medicationPrescribedBy:
+          payload.hasCurrentMedication === false
+            ? null
+            : payload.medicationPrescribedBy !== undefined
+            ? payload.medicationPrescribedBy?.trim() || null
+            : undefined,
+        lifestyleHabits: payload.lifestyleHabits !== undefined ? payload.lifestyleHabits : undefined,
+        gynecoObstetric: payload.gynecoObstetric !== undefined ? payload.gynecoObstetric : undefined,
+      })
+      .where(and(eq(patients.id, patientId), eq(patients.clinicId, clinicId)))
+      .returning({ id: patients.id });
+
+    if (!updated) {
+      return { success: false, error: "Patient introuvable dans ce cabinet." };
+    }
+
+    revalidatePath("/dashboard/history");
+    revalidatePath("/dashboard/patients");
+    return { success: true };
+  } catch (error) {
+    console.error("Erreur sauvegarde terrain clinique patient:", error);
+    return { success: false, error: "Impossible d'enregistrer les antécédents du patient." };
   }
 }

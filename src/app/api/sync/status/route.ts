@@ -1,36 +1,20 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/authOptions";
 import { db } from "@/db";
-import { visits, patients, appointments, users, clinicMessages } from "@/db/schema";
+import { visits, patients, appointments, clinicMessages } from "@/db/schema";
 import { eq, and, sql, asc } from "drizzle-orm";
+import { getClinicActor } from "@/lib/clinicActor";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export async function GET() {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user) {
+    const actor = await getClinicActor();
+    if (!actor) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // Résolution sécurisée du clinicId (Multi-Tenancy strict)
-    let clinicId = (session.user as any).clinicId;
-    if (!clinicId && session.user.id) {
-      const userInDb = await db
-        .select({ clinicId: users.clinicId })
-        .from(users)
-        .where(eq(users.id, parseInt(session.user.id, 10)))
-        .limit(1);
-      clinicId = userInDb[0]?.clinicId;
-    }
-
-    if (!clinicId) {
-      return NextResponse.json({ error: "No clinic assigned" }, { status: 403 });
-    }
-
-    const numericClinicId = Number(clinicId);
+    const numericClinicId = actor.clinicId;
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 

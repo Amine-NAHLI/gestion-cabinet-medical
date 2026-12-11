@@ -2,10 +2,8 @@
 
 import { db } from "@/db";
 import { clinicMessages, clinics, users } from "@/db/schema";
-import { eq, and, desc, asc, ne } from "drizzle-orm";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/authOptions";
-import { getTenantClinicId } from "@/lib/tenant";
+import { eq, and, desc, ne } from "drizzle-orm";
+import { getClinicActor } from "@/lib/clinicActor";
 
 const DEFAULT_DOCTOR_QUICK_MESSAGES = [
   "Faites entrer le patient suivant",
@@ -22,12 +20,11 @@ const DEFAULT_ASSISTANT_QUICK_MESSAGES = [
 ];
 
 export async function getInternalChatData() {
-  const session = await getServerSession(authOptions);
-  if (!session) return null;
+  const actor = await getClinicActor();
+  if (!actor) return null;
 
-  const userSession = session.user as { id?: string; role?: string; name?: string };
-  const role = userSession.role || "assistant";
-  const clinicId = await getTenantClinicId();
+  const role = actor.role;
+  const clinicId = actor.clinicId;
 
   // 1. Récupérer les 80 messages les plus récents du cabinet (dans l'ordre chronologique)
   const messages = (
@@ -72,27 +69,26 @@ export async function getInternalChatData() {
       content: m.content,
       isRead: m.isRead,
       createdAt: m.createdAt.toISOString(),
-      isMe: m.senderId === parseInt(userSession.id || "0"),
+      isMe: m.senderId === actor.id,
     })),
     quickMessages,
     unreadCount,
-    currentUserId: parseInt(userSession.id || "0"),
+    currentUserId: actor.id,
     currentRole: role,
   };
 }
 
 export async function sendInternalMessage(content: string) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+  const actor = await getClinicActor();
+  if (!actor) return { success: false, error: "Non autorisé" };
 
-  const userSession = session.user as { id?: string; role?: string; name?: string };
   const text = content.trim();
   if (!text) return { success: false, error: "Message vide" };
 
-  const clinicId = await getTenantClinicId();
-  const userId = parseInt(userSession.id || "0");
-  const userName = userSession.name || (userSession.role === "doctor" ? "Médecin" : "Assistante");
-  const userRole = userSession.role || "assistant";
+  const clinicId = actor.clinicId;
+  const userId = actor.id;
+  const userName = actor.name || (actor.role === "doctor" ? "Médecin" : "Assistante");
+  const userRole = actor.role;
 
   const [created] = await db
     .insert(clinicMessages)
@@ -122,12 +118,11 @@ export async function sendInternalMessage(content: string) {
 }
 
 export async function markInternalMessagesAsRead() {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false };
+  const actor = await getClinicActor();
+  if (!actor) return { success: false };
 
-  const userSession = session.user as { role?: string };
-  const role = userSession.role || "assistant";
-  const clinicId = await getTenantClinicId();
+  const role = actor.role;
+  const clinicId = actor.clinicId;
 
   // Marquer comme lus uniquement les messages reçus de l'autre rôle
   await db
@@ -145,22 +140,21 @@ export async function markInternalMessagesAsRead() {
 }
 
 export async function clearInternalMessages() {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+  const actor = await getClinicActor();
+  if (!actor) return { success: false, error: "Non autorisé" };
 
-  const clinicId = await getTenantClinicId();
+  const clinicId = actor.clinicId;
   await db.delete(clinicMessages).where(eq(clinicMessages.clinicId, clinicId));
 
   return { success: true };
 }
 
 export async function saveQuickMessages(messages: string[]) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+  const actor = await getClinicActor();
+  if (!actor) return { success: false, error: "Non autorisé" };
 
-  const userSession = session.user as { role?: string };
-  const role = userSession.role || "assistant";
-  const clinicId = await getTenantClinicId();
+  const role = actor.role;
+  const clinicId = actor.clinicId;
 
   const sanitized = messages
     .map((m) => m.trim())

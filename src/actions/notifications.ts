@@ -11,10 +11,8 @@ import {
   patients,
 } from "@/db/schema";
 import { eq, and, desc, ne, gte } from "drizzle-orm";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/authOptions";
-import { getTenantClinicId } from "@/lib/tenant";
 import { revalidatePath } from "next/cache";
+import { getClinicActor } from "@/lib/clinicActor";
 import {
   NotificationPreferences,
   DEFAULT_NOTIFICATION_PREFERENCES,
@@ -25,12 +23,10 @@ export type { NotificationPreferences, AppNotification };
 
 // 1. Récupérer les préférences de notification de l'utilisateur actuel
 export async function getNotificationPreferences(): Promise<NotificationPreferences> {
-  const session = await getServerSession(authOptions);
-  if (!session) return DEFAULT_NOTIFICATION_PREFERENCES;
+  const actor = await getClinicActor();
+  if (!actor) return DEFAULT_NOTIFICATION_PREFERENCES;
 
-  const userSession = session.user as { id?: string };
-  const userId = parseInt(userSession.id || "0");
-  if (!userId) return DEFAULT_NOTIFICATION_PREFERENCES;
+  const userId = actor.id;
 
   try {
     const [user] = await db
@@ -61,12 +57,10 @@ export async function getNotificationPreferences(): Promise<NotificationPreferen
 
 // 2. Mettre à jour les préférences de notification
 export async function updateNotificationPreferences(preferences: NotificationPreferences) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false, error: "Non autorisé" };
+  const actor = await getClinicActor();
+  if (!actor) return { success: false, error: "Non autorisé" };
 
-  const userSession = session.user as { id?: string };
-  const userId = parseInt(userSession.id || "0");
-  if (!userId) return { success: false, error: "Utilisateur introuvable" };
+  const userId = actor.id;
 
   try {
     await db
@@ -89,22 +83,22 @@ export async function getActiveNotifications(): Promise<{
   unreadCount: number;
   preferences: NotificationPreferences;
 }> {
-  const session = await getServerSession(authOptions);
-  if (!session) {
+  const actor = await getClinicActor();
+  if (!actor) {
     return { notifications: [], unreadCount: 0, preferences: DEFAULT_NOTIFICATION_PREFERENCES };
   }
 
-  const userSession = session.user as { id?: string; role?: string };
-  const userId = parseInt(userSession.id || "0");
-  const role = userSession.role || "assistant";
-  const isDoctor = role === "doctor";
+  const userId = actor.id;
+  const role = actor.role;
+  const clinicId = actor.clinicId;
 
-  let clinicId = 1;
-  try {
-    clinicId = await getTenantClinicId(false);
-  } catch {
-    clinicId = 1;
-  }
+  const [clinicRow] = await db
+    .select({ isCommunityMember: clinics.isCommunityMember })
+    .from(clinics)
+    .where(eq(clinics.id, clinicId))
+    .limit(1);
+
+  const isDoctor = role === "doctor" && !actor.isSubstitute && Boolean(clinicRow?.isCommunityMember);
 
   const preferences = await getNotificationPreferences();
   const readIds = new Set<string>(preferences.readNotificationIds || []);
@@ -301,12 +295,11 @@ export async function getActiveNotifications(): Promise<{
 
 // 4. Marquer une notification spécifique ou toutes comme lues
 export async function markNotificationsAsRead(notifIdOrType?: string) {
-  const session = await getServerSession(authOptions);
-  if (!session) return { success: false };
+  const actor = await getClinicActor();
+  if (!actor) return { success: false };
 
-  const userSession = session.user as { id?: string; role?: string };
-  const userId = parseInt(userSession.id || "0");
-  const clinicId = await getTenantClinicId();
+  const userId = actor.id;
+  const clinicId = actor.clinicId;
 
   try {
     const [user] = await db
@@ -323,22 +316,32 @@ export async function markNotificationsAsRead(notifIdOrType?: string) {
     if (target && target !== "all") {
       readIds.add(target);
 
-      // Traiter les messages spécifiques en BDD
+      // Traiter les messages spécifiques en BDD (avec isolation stricte)
       if (target.startsWith("comm_msg_")) {
-        const msgId = parseInt(target.replace("comm_msg_", ""));
+        const msgId = parseInt(target.replace("comm_msg_", ""), 10);
         if (msgId) {
           await db
             .update(communityMessages)
             .set({ isRead: true })
-            .where(eq(communityMessages.id, msgId));
+            .where(
+              and(
+                eq(communityMessages.id, msgId),
+                eq(communityMessages.receiverDoctorId, userId)
+              )
+            );
         }
       } else if (target.startsWith("clinic_msg_")) {
-        const msgId = parseInt(target.replace("clinic_msg_", ""));
+        const msgId = parseInt(target.replace("clinic_msg_", ""), 10);
         if (msgId) {
           await db
             .update(clinicMessages)
             .set({ isRead: true })
-            .where(eq(clinicMessages.id, msgId));
+            .where(
+              and(
+                eq(clinicMessages.id, msgId),
+                eq(clinicMessages.clinicId, clinicId)
+              )
+            );
         }
       }
     }

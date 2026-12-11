@@ -1,13 +1,26 @@
 "use server";
 
 import { db } from "@/db";
-import { customClinicalTests, visits } from "@/db/schema";
-import { eq, and, desc, inArray } from "drizzle-orm";
+import { clinicSettings, customClinicalTests, visits } from "@/db/schema";
+import { eq, and, desc, inArray, or } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { canConsult, getClinicActor } from "@/lib/clinicActor";
+
+async function canHandleInvestigations(actor: Awaited<ReturnType<typeof getClinicActor>>) {
+  if (canConsult(actor)) return true;
+  if (actor && actor.role === "assistant") {
+    const [row] = await db
+      .select({ retroactiveHandlerRole: clinicSettings.retroactiveHandlerRole })
+      .from(clinicSettings)
+      .where(eq(clinicSettings.clinicId, actor.clinicId))
+      .limit(1);
+    return row?.retroactiveHandlerRole === "assistant";
+  }
+  return false;
+}
 
 export interface PrescribedBioTest {
   id: string;
@@ -26,7 +39,7 @@ export interface PrescribedRadioTest {
 
 export async function getClinicClinicalTests(type?: "biological" | "radiological") {
   const actor = await getClinicActor();
-  if (!canConsult(actor)) return [];
+  if (!await canHandleInvestigations(actor)) return [];
   const clinicId = actor!.clinicId;
 
   try {
@@ -54,7 +67,7 @@ export async function saveCustomClinicalTest(test: {
   defaultInstructions?: string;
 }) {
   const actor = await getClinicActor();
-  if (!canConsult(actor)) return { success: false, error: "Action réservée au médecin autorisé." };
+  if (!await canHandleInvestigations(actor)) return { success: false, error: "Action réservée au médecin autorisé." };
   const clinicId = actor!.clinicId;
   const trimmedName = test.name.trim();
   if (!trimmedName) return { success: false, error: "Nom requis" };
@@ -95,18 +108,30 @@ export async function savePrescribedInvestigations(
   radiologicalTests: PrescribedRadioTest[]
 ) {
   const actor = await getClinicActor();
-  if (!canConsult(actor)) return { success: false, error: "Action réservée au médecin autorisé." };
+  if (!await canHandleInvestigations(actor)) return { success: false, error: "Action réservée au médecin autorisé." };
   const clinicId = actor!.clinicId;
 
   try {
-    // 1. Mettre à jour la visite
+    // 1. Mettre à jour la visite (l'assistante en mode rattrapage ne peut modifier que les visites rétroactives en attente)
+    const isDoctorOrSub = canConsult(actor);
     const [updated] = await db
       .update(visits)
       .set({
         biologicalTests: biologicalTests.length > 0 ? biologicalTests : null,
         radiologicalTests: radiologicalTests.length > 0 ? radiologicalTests : null,
       })
-      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), inArray(visits.status, ["waiting", "calling", "ready", "consulting"])))
+      .where(
+        and(
+          eq(visits.id, visitId),
+          eq(visits.clinicId, clinicId),
+          isDoctorOrSub
+            ? or(
+                inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
+                eq(visits.isRetroactivePending, true)
+              )
+            : eq(visits.isRetroactivePending, true)
+        )
+      )
       .returning({ id: visits.id });
     if (!updated) return { success: false, error: "Consultation clôturée ou annulée." };
 
