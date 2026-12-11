@@ -208,59 +208,31 @@ export default function ClinicalInvestigationsPrescription({
   }, [radioSearch, customTests]);
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs">
-      {/* Header avec onglets de prescription paraclinique */}
-      <div className="p-3 bg-slate-50/90 border-b border-slate-200/80 rounded-t-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="flex items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl">
-          <button
-            type="button"
-            onClick={() => setActiveTab("biological")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-              activeTab === "biological"
-                ? "bg-white text-slate-900 shadow-2xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[15px] text-teal-600">biotech</span>
-            <span>Bilan Biologique</span>
+    <div className="space-y-5">
+      {/* ============================================================
+          BLOC 4A : BILAN BIOLOGIQUE & SANGUIN
+         ============================================================ */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs">
+        <div className="p-4 sm:p-5 bg-slate-50/90 border-b border-slate-200/80 rounded-t-2xl flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px] text-teal-600">biotech</span>
+            <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+              Bilan Biologique &amp; Sanguin
+            </h3>
             {bioList.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-teal-100 text-teal-800 text-[10px] font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[11px] font-bold">
                 {bioList.length}
               </span>
             )}
-          </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("radiological")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-              activeTab === "radiological"
-                ? "bg-white text-slate-900 shadow-2xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[15px] text-sky-600">radiology</span>
-            <span>Examens Radiologiques</span>
-            {radioList.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-sky-100 text-sky-800 text-[10px] font-bold">
-                {radioList.length}
-              </span>
-            )}
-          </button>
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+            <span className="material-symbols-outlined text-[14px] text-emerald-600">check_circle</span>
+            <span>Inclus dans l&apos;ordonnance</span>
+          </div>
         </div>
 
-        {/* Indication d'inclusion dans l'ordonnance */}
-        <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-          <span className="material-symbols-outlined text-[14px] text-emerald-600">check_circle</span>
-          <span>Inclus dans l'ordonnance</span>
-        </div>
-      </div>
-
-      {/* ============================================================
-          ONGLET 1 : BILAN BIOLOGIQUE (ANALYSES MÉDICALES)
-         ============================================================ */}
-      {activeTab === "biological" && (
-        <div className="p-4 space-y-3">
+        <div className="p-4 sm:p-5 space-y-4">
           {/* Sélecteur déroulant minimaliste avec recherche */}
           <div ref={bioContainerRef} className="relative">
             <div className="flex gap-2">
@@ -492,13 +464,32 @@ export default function ClinicalInvestigationsPrescription({
             )}
           </div>
         </div>
-      )}
+      </div>
 
       {/* ============================================================
-          ONGLET 2 : EXAMENS RADIOLOGIQUES (IMAGERIE MÉDICALE)
+          BLOC 4B : EXAMENS RADIOLOGIQUES (IMAGERIE MÉDICALE)
          ============================================================ */}
-      {activeTab === "radiological" && (
-        <div className="p-4 space-y-3">
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs">
+        <div className="p-4 sm:p-5 bg-slate-50/90 border-b border-slate-200/80 rounded-t-2xl flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px] text-sky-600">radiology</span>
+            <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+              Examens Radiologiques
+            </h3>
+            {radioList.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[11px] font-bold">
+                {radioList.length}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+            <span className="material-symbols-outlined text-[14px] text-emerald-600">check_circle</span>
+            <span>Inclus dans l&apos;ordonnance</span>
+          </div>
+        </div>
+
+        <div className="p-4 sm:p-5 space-y-4">
           {/* Sélecteur déroulant minimaliste avec recherche */}
           <div ref={radioContainerRef} className="relative">
             <div className="flex gap-2">
@@ -730,7 +721,7 @@ export default function ClinicalInvestigationsPrescription({
             )}
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }

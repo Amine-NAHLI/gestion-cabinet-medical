@@ -20,6 +20,12 @@ import ReceiptPDF from "@/components/ReceiptPDF";
 import ClinicalInvestigationsPrescription from "@/components/ClinicalInvestigationsPrescription";
 import InvestigationOrderPDF from "@/components/InvestigationOrderPDF";
 import ConsultationExtraDocs from "@/components/ConsultationExtraDocs";
+import PatientTerrainPanel from "@/components/PatientTerrainPanel";
+import type {
+  LifestyleHabitsData,
+  GynecoObstetricData,
+  PatientClinicalTerrainPayload,
+} from "@/actions/patients";
 import {
   PrescriptionTemplateItem,
   createPrescriptionTemplate,
@@ -80,10 +86,12 @@ interface PastAppointment {
 
 interface ConsultationClientProps {
   isSubstitute?: boolean;
+  canEditPatientClinical?: boolean;
   visitId: number;
   initialData: {
     id: number;
     patientId: number;
+    date?: string | Date | null;
     disease?: string | null;
     diagnosis?: string | null;
     notes?: string | null;
@@ -115,6 +123,10 @@ interface ConsultationClientProps {
     bloodGroup?: string | null;
     allergies?: string | null;
     antecedents?: string | null;
+    surgicalHistory?: string | null;
+    familyHistory?: string | null;
+    lifestyleHabits?: LifestyleHabitsData | null;
+    gynecoObstetric?: GynecoObstetricData | null;
     pathologies?: string[] | null;
     [key: string]: unknown;
   };
@@ -124,6 +136,8 @@ interface ConsultationClientProps {
   pastAppointments?: PastAppointment[];
   settings?: any;
   initialProtocols?: PrescriptionTemplateItem[];
+  isRetroactiveMode?: boolean;
+  initialTab?: "dossier" | "ordonnance" | "cloture";
 }
 
 const PAYMENT_LABELS: Record<string, string> = {
@@ -145,6 +159,9 @@ const DOCUMENT_TYPE_LABELS: Record<string, string> = {
 
 export default function ConsultationClient({
   isSubstitute = false,
+  canEditPatientClinical = true,
+  isRetroactiveMode = false,
+  initialTab = "dossier",
   visitId,
   initialData,
   patient,
@@ -156,8 +173,31 @@ export default function ConsultationClient({
 }: ConsultationClientProps) {
   const router = useRouter();
   const hasHistory = pastVisits.length > 0;
+  const [patientState, setPatientState] = useState(patient);
 
-  const [activeTab, setActiveTab] = useState<"history" | "dossier" | "ordonnance" | "cloture">("dossier");
+  function handlePatientTerrainUpdated(patch: Partial<PatientClinicalTerrainPayload>) {
+    setPatientState((prev) => ({
+      ...prev,
+      ...(patch.bloodGroup !== undefined ? { bloodGroup: patch.bloodGroup } : {}),
+      ...(patch.allergies !== undefined ? { allergies: patch.allergies } : {}),
+      ...(patch.antecedents !== undefined ? { antecedents: patch.antecedents } : {}),
+      ...(patch.surgicalHistory !== undefined ? { surgicalHistory: patch.surgicalHistory } : {}),
+      ...(patch.familyHistory !== undefined ? { familyHistory: patch.familyHistory } : {}),
+      ...(patch.hasCurrentMedication !== undefined
+        ? { hasCurrentMedication: patch.hasCurrentMedication }
+        : {}),
+      ...(patch.currentMedications !== undefined
+        ? { currentMedications: patch.currentMedications }
+        : {}),
+      ...(patch.medicationPrescribedBy !== undefined
+        ? { medicationPrescribedBy: patch.medicationPrescribedBy }
+        : {}),
+      ...(patch.lifestyleHabits !== undefined ? { lifestyleHabits: patch.lifestyleHabits } : {}),
+      ...(patch.gynecoObstetric !== undefined ? { gynecoObstetric: patch.gynecoObstetric } : {}),
+    }));
+  }
+
+  const [activeTab, setActiveTab] = useState<"dossier" | "ordonnance" | "cloture">(initialTab);
   const [historySearch, setHistorySearch] = useState("");
   const [expandedVisits, setExpandedVisits] = useState<Record<number, boolean>>(() => {
     const initial: Record<number, boolean> = {};
@@ -274,7 +314,14 @@ export default function ConsultationClient({
   });
 
   const [isFreeConsultation, setIsFreeConsultation] = useState<boolean>(
-    initialData.amountToPay === "0" || initialData.consultationFee === "0"
+    (initialData.amountToPay != null && Number(initialData.amountToPay) === 0) ||
+      (initialData.consultationFee != null && Number(initialData.consultationFee) === 0) ||
+      initialData.paymentMethod === "free"
+  );
+
+  const visitPrintDate = useMemo(
+    () => (initialData.date ? new Date(initialData.date as string | number | Date) : new Date()),
+    [initialData.date]
   );
 
   const totalAmount = useMemo(() => {
@@ -347,7 +394,27 @@ export default function ConsultationClient({
   const hasMountedDossier = useRef(false);
   const hasMountedMeds = useRef(false);
   const hasMountedExtraDocs = useRef(false);
-  const [ordonnanceSubTab, setOrdonnanceSubTab] = useState<"medicines" | "certificate" | "referral">("medicines");
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [isTerrainOpen, setIsTerrainOpen] = useState<boolean>(() =>
+    Boolean(
+      patient.bloodGroup ||
+        patient.allergies ||
+        patient.antecedents ||
+        patient.surgicalHistory ||
+        patient.familyHistory ||
+        patient.hasCurrentMedication ||
+        (Array.isArray(patient.pathologies) && patient.pathologies.length > 0) ||
+        (patient.lifestyleHabits?.smoking && patient.lifestyleHabits.smoking !== "Non-fumeur") ||
+        (patient.lifestyleHabits?.alcohol && patient.lifestyleHabits.alcohol !== "Non") ||
+        patient.lifestyleHabits?.other ||
+        (patient.gender === "F" &&
+          (patient.gynecoObstetric?.pregnant ||
+            patient.gynecoObstetric?.breastfeeding ||
+            patient.gynecoObstetric?.notes))
+    )
+  );
+  const [enableCertificate, setEnableCertificate] = useState(Boolean(initialData.medicalCertificate));
+  const [enableReferral, setEnableReferral] = useState(Boolean(initialData.referralRequest));
   const [medicalCertificate, setMedicalCertificate] = useState<MedicalCertificateData | null>(
     (initialData.medicalCertificate as MedicalCertificateData | null) ?? null
   );
@@ -511,7 +578,7 @@ export default function ConsultationClient({
     if (!result.success) throw new Error(result.error || "Impossible d'enregistrer l'examen clinique.");
   }
 
-  async function switchTab(nextTab: "dossier" | "ordonnance" | "cloture" | "history") {
+  async function switchTab(nextTab: "dossier" | "ordonnance" | "cloture") {
     if (nextTab === activeTab) return;
     try {
       if (activeTab === "dossier") {
@@ -555,6 +622,7 @@ export default function ConsultationClient({
   function handleRenewPrescription(pastMeds: { name: string; instructions: string }[]) {
     if (pastMeds.length === 0) return;
     setMedicines(pastMeds.map((m) => ({ name: m.name, instructions: m.instructions })));
+    setShowHistoryModal(false);
     setActiveTab("ordonnance");
     showToast(`${pastMeds.length} médicament${pastMeds.length > 1 ? "s" : ""} repris dans l'ordonnance`);
   }
@@ -591,13 +659,12 @@ export default function ConsultationClient({
         symptoms: fieldValues.disease || null,
         vitalsSummary,
         notes: fieldValues.notes || null,
-        date: new Date(),
+        date: visitPrintDate,
         settings,
       };
       if (mode === "print") {
         openPrescriptionPdfForPrint(pdfPayload);
-        showToast("Ordonnance ouverte en PDF vierge prête à imprimer");
-        setActiveTab("cloture");
+        showToast("Fenêtre d'impression ouverte");
       } else if (mode === "pdf") {
         downloadFilledPrescriptionPdf(pdfPayload);
         showToast("Ordonnance PDF téléchargée");
@@ -826,7 +893,7 @@ export default function ConsultationClient({
         }
       }
       if (warnings.length) alert(`Consultation clôturée, mais :\n${warnings.join("\n")}`);
-      router.push("/dashboard/history");
+      router.push(isRetroactiveMode ? "/dashboard/retroactive" : "/dashboard/history");
       router.refresh();
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : String(err);
@@ -854,7 +921,7 @@ export default function ConsultationClient({
   });
 
   const tabs: {
-    id: "dossier" | "ordonnance" | "cloture" | "history";
+    id: "dossier" | "ordonnance" | "cloture";
     step: string;
     label: string;
     icon: string;
@@ -869,9 +936,6 @@ export default function ConsultationClient({
       badge: medicines.filter((m) => m.name.trim()).length || undefined,
     },
     { id: "cloture", step: "3", label: "Honoraires & Clôture", icon: "payments" },
-    ...(hasHistory
-      ? [{ id: "history" as const, step: "H", label: "Historique patient", icon: "history_edu", badge: pastVisits.length }]
-      : []),
   ];
 
   const vitalsFields = consultationFields.filter((f) => f.section === "vitals");
@@ -896,206 +960,280 @@ export default function ConsultationClient({
       </AnimatePresence>
 
       {/* ============================================================
-          1. EN-TÊTE MÉDICAL DU DOSSIER PATIENT (Sobre, Clair, Sans Doublons)
+          BANNIÈRE RATTRAPAGE RÉTROACTIF
          ============================================================ */}
-      <div className="px-4 sm:px-6 py-3.5 bg-white border-b border-slate-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        {/* Identité Patient & Repères Cliniques */}
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm shrink-0 shadow-xs">
-            {patient.firstName[0]}
-            {patient.lastName[0]}
-          </div>
-
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
-                {patient.lastName} {patient.firstName}
-              </h1>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-xs font-semibold tabular-nums">
-                Visite #{visitId}
+      {isRetroactiveMode && (
+        <div className="px-5 sm:px-7 py-3.5 bg-amber-50 border-b border-amber-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex items-start sm:items-center gap-2.5 text-amber-900">
+            <span className="material-symbols-outlined text-[20px] text-amber-700 shrink-0">history_edu</span>
+            <div className="text-xs">
+              <span className="font-bold">Mode rattrapage de dossier passé :</span>{" "}
+              <span className="text-amber-800">
+                Ce dossier concerne une visite antérieure ({initialData.date ? new Date(initialData.date as string | number | Date).toLocaleDateString("fr-FR") : "date passée"}). Lors de la clôture, le règlement sera enregistré directement à la date de la visite sans passer par la file d&apos;encaissement.
               </span>
-              {autoSaveStatus === "saving" && (
-                <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-medium">
-                  Enregistrement...
-                </span>
-              )}
-              {autoSaveStatus === "saved" && (
-                <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-medium">
-                  Enregistré
-                </span>
-              )}
-
-              {hasHistory ? (
-                <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 text-xs font-semibold">
-                  {pastVisits.length} consultation{pastVisits.length > 1 ? "s" : ""} passée{pastVisits.length > 1 ? "s" : ""}
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold">
-                  1ère visite
-                </span>
-              )}
-
-              {/* Alertes médicales critiques visibles dès l'en-tête */}
-              {patient.hasCurrentMedication && (
-                <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold"
-                  title={`Traitements en cours : ${patient.currentMedications || "Non détaillé"}${patient.medicationPrescribedBy ? ` (Prescrit par : ${patient.medicationPrescribedBy})` : ""}`}
-                >
-                  <span className="material-symbols-outlined text-[13px] text-amber-700">medication</span>
-                  <span className="truncate max-w-[180px]">Sous traitement</span>
-                </span>
-              )}
-
-              {patient.allergies && (
-                <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold"
-                  title={`Allergies : ${patient.allergies}`}
-                >
-                  <span className="material-symbols-outlined text-[13px] text-rose-600">warning</span>
-                  <span className="truncate max-w-[160px]">Allergie : {patient.allergies}</span>
-                </span>
-              )}
-
-              {patient.antecedents && !patient.allergies && (
-                <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold"
-                  title={`Antécédents : ${patient.antecedents}`}
-                >
-                  <span className="material-symbols-outlined text-[13px] text-amber-600">info</span>
-                  <span className="truncate max-w-[160px]">Antécédent : {patient.antecedents}</span>
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 mt-0.5">
-              <span className="font-medium text-slate-700">{patient.age} ans</span>
-              {patient.gender && (
-                <span>• {patient.gender === "F" ? "Femme" : "Homme"}</span>
-              )}
-              <span>•</span>
-              <span className="whitespace-nowrap tabular-nums font-medium text-slate-700">
-                Tél. {patient.phone}
-              </span>
-              {patient.city && (
-                <>
-                  <span>•</span>
-                  <span className="font-medium text-slate-700">{patient.city}</span>
-                </>
-              )}
-              {patient.bloodGroup && (
-                <>
-                  <span>•</span>
-                  <span className="font-semibold text-rose-700">Groupe {patient.bloodGroup}</span>
-                </>
-              )}
-              {patient.mutuelle && (
-                <>
-                  <span>•</span>
-                  <span className="font-medium text-slate-700">{patient.mutuelle}</span>
-                </>
-              )}
             </div>
           </div>
-        </div>
-
-        {/* Action Controls : Quitter la consultation uniquement (aucun doublon d'action dans l'en-tête) */}
-        <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
           <Link
-            href="/dashboard"
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
-            title="Sortir de la consultation (reste active jusqu'à clôture)"
+            href="/dashboard/retroactive"
+            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition"
           >
-            <span className="material-symbols-outlined text-[16px]">logout</span>
-            <span>Quitter</span>
+            <span className="material-symbols-outlined text-[15px]">arrow_back</span>
+            Retour aux dossiers
           </Link>
         </div>
+      )}
+
+      {/* ============================================================
+          1. EN-TÊTE MÉDICAL CHIC & HIÉRARCHISÉ
+         ============================================================ */}
+      <div className="px-5 sm:px-7 py-5 bg-white border-b border-slate-200/80 space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {/* Identité Patient */}
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center font-bold text-base shrink-0 shadow-sm tracking-wide">
+              {patientState.firstName[0]?.toUpperCase()}
+              {patientState.lastName[0]?.toUpperCase()}
+            </div>
+
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight truncate">
+                  {patientState.lastName} {patientState.firstName}
+                </h1>
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold tabular-nums border border-slate-200/80">
+                  Visite #{visitId}
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-50 text-slate-600 text-[11px] font-medium border border-slate-200/70">
+                  {hasHistory
+                    ? `${pastVisits.length} consultation${pastVisits.length > 1 ? "s" : ""} passée${pastVisits.length > 1 ? "s" : ""}`
+                    : "1ère visite"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                <span className="font-medium text-slate-700">{patientState.age} ans</span>
+                {patientState.gender && (
+                  <>
+                    <span className="text-slate-300">•</span>
+                    <span>{patientState.gender === "F" ? "Femme" : "Homme"}</span>
+                  </>
+                )}
+                <span className="text-slate-300">•</span>
+                <span className="tabular-nums font-medium text-slate-700">{patientState.phone}</span>
+                {patientState.city && (
+                  <>
+                    <span className="text-slate-300">•</span>
+                    <span>{patientState.city}</span>
+                  </>
+                )}
+                {patientState.bloodGroup && (
+                  <>
+                    <span className="text-slate-300">•</span>
+                    <span className="font-semibold text-rose-700">Groupe {patientState.bloodGroup}</span>
+                  </>
+                )}
+                {patientState.mutuelle && (
+                  <>
+                    <span className="text-slate-300">•</span>
+                    <span className="font-medium text-slate-700">{patientState.mutuelle}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Actions & Statut de sauvegarde */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-auto">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition ${
+                autoSaveStatus === "saving"
+                  ? "bg-amber-50 text-amber-800 border-amber-200"
+                  : "bg-emerald-50/70 text-emerald-700 border-emerald-200/80"
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  autoSaveStatus === "saving" ? "bg-amber-500 animate-pulse" : "bg-emerald-500"
+                }`}
+              />
+              <span>{autoSaveStatus === "saving" ? "Enregistrement..." : "Enregistré"}</span>
+            </span>
+
+            {hasHistory && (
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-semibold transition cursor-pointer whitespace-nowrap shadow-2xs"
+                title="Consulter l'historique complet des visites passées"
+              >
+                <span className="material-symbols-outlined text-[16px] text-slate-600">history_edu</span>
+                <span>Historique ({pastVisits.length})</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await saveDossierSilently();
+                  const validMeds = medicines.filter((m) => m.name.trim().length > 0);
+                  await Promise.all([
+                    savePrescription(visitId, validMeds),
+                    saveMedicalDocuments(visitId, { medicalCertificate, referralRequest }),
+                  ]);
+                } catch {
+                  // Ignorer et quitter
+                }
+                router.push(isRetroactiveMode ? "/dashboard/retroactive" : "/dashboard");
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              title="Sortir de la consultation (reste active jusqu'à clôture)"
+            >
+              <span className="material-symbols-outlined text-[16px]">logout</span>
+              <span>Quitter</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Rangée dédiée aux alertes cliniques critiques (uniquement si présentes) */}
+        {((patientState.gender === "F" &&
+          (patientState.gynecoObstetric?.pregnant || patientState.gynecoObstetric?.breastfeeding)) ||
+          patientState.hasCurrentMedication ||
+          patientState.allergies ||
+          patientState.antecedents) && (
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+            {patientState.gender === "F" && patientState.gynecoObstetric?.pregnant && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-950 text-xs font-bold">
+                <span className="material-symbols-outlined text-[14px] text-rose-700">pregnant_woman</span>
+                <span>Grossesse en cours</span>
+              </span>
+            )}
+            {patientState.gender === "F" && patientState.gynecoObstetric?.breastfeeding && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 text-xs font-bold">
+                <span className="material-symbols-outlined text-[14px] text-amber-700">child_care</span>
+                <span>Allaitement</span>
+              </span>
+            )}
+            {patientState.allergies && (
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold"
+                title={`Allergies : ${patientState.allergies}`}
+              >
+                <span className="material-symbols-outlined text-[14px] text-rose-600">warning</span>
+                <span className="truncate max-w-[240px]">Allergie : {patientState.allergies}</span>
+              </span>
+            )}
+            {patientState.hasCurrentMedication && (
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold"
+                title={`Traitements en cours : ${patientState.currentMedications || "Oui"}`}
+              >
+                <span className="material-symbols-outlined text-[14px] text-amber-700">medication</span>
+                <span className="truncate max-w-[240px]">
+                  Traitement : {patientState.currentMedications || "En cours"}
+                </span>
+              </span>
+            )}
+            {patientState.antecedents && (
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold"
+                title={`Antécédents : ${patientState.antecedents}`}
+              >
+                <span className="material-symbols-outlined text-[14px] text-slate-600">medical_information</span>
+                <span className="truncate max-w-[240px]">Antécédent : {patientState.antecedents}</span>
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ============================================================
-          2. STEPPER DE NAVIGATION UNIFIÉ (ÉTAPES 1 -> 2 -> 3)
+          2. STEPPER MODERNE EN PILULES SEGMENTÉES
          ============================================================ */}
-      <div className="px-4 sm:px-6 bg-slate-50/80 border-b border-slate-200/80 flex items-center justify-between overflow-x-auto gap-2">
-        <div className="flex items-center gap-1 -mb-px">
-          {tabs.map((tab) => {
+      <div className="px-5 sm:px-7 py-3 bg-slate-50/70 border-b border-slate-200/80 overflow-x-auto">
+        <div className="inline-flex sm:flex items-center gap-2 sm:gap-3 min-w-max sm:min-w-0">
+          {tabs.map((tab, idx) => {
             const isActive = activeTab === tab.id;
             return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => switchTab(tab.id)}
-                className={`flex items-center gap-2 py-2.5 px-3.5 text-xs font-bold border-b-2 transition cursor-pointer whitespace-nowrap ${
-                  isActive
-                    ? "border-slate-900 text-slate-900 bg-white shadow-2xs rounded-t-lg"
-                    : "border-transparent text-slate-500 hover:text-slate-900 hover:bg-slate-100/60 rounded-t-lg"
-                }`}
-              >
-                <span className={`w-4.5 h-4.5 rounded-full flex items-center justify-center text-[10px] font-extrabold ${
-                  isActive ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-600"
-                }`}>
-                  {tab.step}
-                </span>
-                <span>{tab.label}</span>
-                {tab.badge !== undefined && (
+              <div key={tab.id} className="flex items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => switchTab(tab.id)}
+                  className={`flex items-center gap-2.5 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? "bg-slate-900 text-white shadow-sm"
+                      : "bg-white text-slate-600 border border-slate-200/90 hover:border-slate-300 hover:text-slate-900 shadow-2xs"
+                  }`}
+                >
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                      isActive ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700"
+                    className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-extrabold ${
+                      isActive ? "bg-white text-slate-900" : "bg-slate-100 text-slate-600"
                     }`}
                   >
-                    {tab.badge}
+                    {tab.step}
+                  </span>
+                  <span>{tab.label}</span>
+                  {tab.badge !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                        isActive ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+                {idx < tabs.length - 1 && (
+                  <span className="material-symbols-outlined text-[16px] text-slate-300 hidden sm:inline">
+                    chevron_right
                   </span>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
-
-        <div className="hidden md:flex items-center gap-2 text-[11px] text-slate-400 pr-2">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-          <span>Fiche active enregistrée en direct</span>
-        </div>
       </div>
 
       {/* ============================================================
-          ONGLET 1 : EXAMEN DU JOUR (LAYOUT ZERO-SCROLL EN 2 COLONNES)
+          ONGLET 1 : EXAMEN CLINIQUE (DESIGN VERTICAL AÉRÉ EN 1 COLONNE)
          ============================================================ */}
       {activeTab === "dossier" && (
         <form
           id="consultation-dossier-form"
           onSubmit={handleSaveDossier}
-          className="p-4 sm:p-5 space-y-3.5"
+          className="p-5 sm:p-8 max-w-4xl mx-auto space-y-6"
         >
-          {/* Bandeau Constantes vitales ultra-compact (1 seule ligne horizontale propre) */}
+          {/* BLOC 1 : Constantes & Mesures vitales */}
           {vitalsFields.length > 0 && (
-            <div className="bg-slate-50/90 border border-slate-200/90 rounded-xl p-2.5 shadow-2xs">
-              <div className="flex items-center justify-between mb-1.5 px-1">
-                <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[15px] text-slate-500">
-                    monitor_heart
-                  </span>
-                  <span>Constantes & Mesures</span>
-                </span>
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="material-symbols-outlined text-[20px] text-slate-700">
+                      monitor_heart
+                    </span>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      1. Constantes &amp; Mesures Vitales
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Pré-remplies si saisies à l&apos;accueil, modifiables ou complétables par le médecin.
+                  </p>
+                </div>
 
                 <div className="flex items-center gap-3">
                   {bmi && (
-                    <span className="text-xs font-bold text-sky-700 tabular-nums bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md">
+                    <span className="text-xs font-bold text-sky-800 tabular-nums bg-sky-50 border border-sky-200 px-3 py-1.5 rounded-xl">
                       IMC : {bmi} kg/m²
                     </span>
                   )}
-                  <Link
-                    href="/dashboard/settings"
-                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 inline-flex items-center gap-0.5"
-                    title="Gérer les constantes médicales du cabinet"
-                  >
-                    <span className="material-symbols-outlined text-[13px]">tune</span>
-                    <span>Gérer</span>
-                  </Link>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 {vitalsFields.map((field) => (
                   <div key={field.id} className="relative">
-                    <span className="absolute left-2.5 top-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    <span className="absolute left-3 top-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                       {field.label} {field.unit ? `(${field.unit})` : ""}
                     </span>
                     <input
@@ -1107,7 +1245,7 @@ export default function ConsultationClient({
                       }
                       onChange={(e) => setFieldValue(field.id, e.target.value)}
                       placeholder={field.placeholder || ""}
-                      className="w-full pt-5 pb-1.5 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:border-slate-900 transition shadow-2xs tabular-nums"
+                      className="w-full pt-6 pb-2 px-3 bg-slate-50/70 focus:bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:border-slate-900 transition shadow-2xs tabular-nums"
                     />
                   </div>
                 ))}
@@ -1115,337 +1253,232 @@ export default function ConsultationClient({
             </div>
           )}
 
-          {/* Espace Clinique Équilibré en 2 Colonnes */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            {/* Colonne Gauche (6 cols) : Motif, Diagnostic, Consignes & Terrain Patient */}
-            <div className="lg:col-span-6 space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1 flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[15px] text-slate-500">
-                    stethoscope
-                  </span>
-                  <span>Motif de consultation & Symptômes</span>
-                </label>
-                <input
-                  type="text"
-                  value={fieldValues.disease || ""}
-                  onChange={(e) => setFieldValue("disease", e.target.value)}
-                  placeholder="Ex: Céphalées aiguës, fièvre depuis 48h, bilan de contrôle..."
-                  className="w-full px-3 py-2 text-xs font-medium bg-white rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs"
-                />
-              </div>
+          {/* BLOC 2 : Antécédents & Terrain Médical (100% Médecin avec bouton d'activation) */}
+          <PatientTerrainPanel
+            patient={patientState}
+            patientPathologies={patientPathologies}
+            availablePathologies={availablePathologies}
+            onTogglePathology={handleTogglePathology}
+            customAntecedentOptions={settings?.customAntecedentOptions ?? null}
+            onPatientUpdated={handlePatientTerrainUpdated}
+            onToast={showToast}
+            readOnly={!canEditPatientClinical}
+            isOpen={isTerrainOpen}
+            onToggleOpen={setIsTerrainOpen}
+          />
 
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1 flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[15px] text-slate-500">
-                    clinical_notes
-                  </span>
-                  <span>Diagnostic & Examen Clinique</span>
-                </label>
-                <textarea
-                  rows={5}
-                  value={fieldValues.diagnosis || ""}
-                  onChange={(e) => setFieldValue("diagnosis", e.target.value)}
-                  placeholder="Observations cliniques, auscultation, palpation, conclusions..."
-                  className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs resize-y leading-relaxed"
-                />
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-50/90 border border-slate-200/80">
-                <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-[14px] text-slate-500">assignment</span>
-                  <span>Instructions &amp; Conseils au patient à suivre</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={fieldValues.notes || ""}
-                  onChange={(e) => setFieldValue("notes", e.target.value)}
-                  placeholder="Ex: Repos 48h, bien s'hydrater, régime adapté, contrôle dans 7 jours..."
-                  className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs resize-y"
-                />
-              </div>
-
-              {/* Champs cliniques personnalisés configurés dans Paramètres */}
-              {consultationFields.filter((f) => f.section === "clinical" && !f.systemKey).length > 0 && (
-                <div className="p-3 rounded-xl bg-white border border-slate-200/80 space-y-2.5">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                    Champs cliniques personnalisés
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {consultationFields
-                      .filter((f) => f.section === "clinical" && !f.systemKey)
-                      .map((field) => (
-                        <div key={field.id} className={field.type === "textarea" ? "sm:col-span-2" : ""}>
-                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                            {field.label} {field.unit ? `(${field.unit})` : ""}
-                          </label>
-                          {field.type === "textarea" ? (
-                            <textarea
-                              rows={2}
-                              value={fieldValues[field.id] || ""}
-                              onChange={(e) => setFieldValue(field.id, e.target.value)}
-                              placeholder={field.placeholder || ""}
-                              className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
-                            />
-                          ) : field.type === "select" ? (
-                            <select
-                              value={fieldValues[field.id] || ""}
-                              onChange={(e) => setFieldValue(field.id, e.target.value)}
-                              className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
-                            >
-                              <option value="">Sélectionner...</option>
-                              {(field.options || []).map((opt) => (
-                                <option key={opt} value={opt}>{opt}</option>
-                              ))}
-                            </select>
-                          ) : field.type === "checkbox" ? (
-                            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={fieldValues[field.id] === "Oui"}
-                                onChange={(e) => setFieldValue(field.id, e.target.checked ? "Oui" : "")}
-                                className="w-4 h-4 rounded border-slate-300 text-slate-900"
-                              />
-                              <span>Oui</span>
-                            </label>
-                          ) : (
-                            <input
-                              type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"}
-                              value={fieldValues[field.id] || ""}
-                              onChange={(e) => setFieldValue(field.id, e.target.value)}
-                              placeholder={field.placeholder || ""}
-                              className="w-full px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
-                            />
-                          )}
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Repères Terrain sous les yeux du médecin */}
-              <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 text-xs space-y-2.5">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Repères terrain patient
+          {/* BLOC 3 : Interrogatoire & Examen Clinique */}
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-5">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[20px] text-slate-700">
+                  clinical_notes
                 </span>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-600">
-                  <span>
-                    Groupe : <strong>{patient.bloodGroup || "Non renseigné"}</strong>
-                  </span>
-                  <span>•</span>
-                  <span>
-                    Allergies :{" "}
-                    <strong className={patient.allergies ? "text-rose-700" : "text-slate-700"}>
-                      {patient.allergies || "Aucune"}
-                    </strong>
-                  </span>
-                  <span>•</span>
-                  <span>
-                    Antécédents :{" "}
-                    <strong className={patient.antecedents ? "text-amber-800" : "text-slate-700"}>
-                      {patient.antecedents || "Aucun"}
-                    </strong>
-                  </span>
-                </div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  3. Interrogatoire &amp; Examen Clinique
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Notes de consultation, diagnostic retenu et consignes destinées au patient.
+              </p>
+            </div>
 
-                {patient.hasCurrentMedication && (
-                  <div className="mt-2 pt-2 border-t border-amber-200/70 bg-amber-50/80 -mx-3.5 p-3 border-amber-200">
-                    <div className="flex items-start gap-2 text-amber-900">
-                      <span className="material-symbols-outlined text-amber-700 text-base shrink-0 mt-0.5">medication</span>
-                      <div>
-                        <p className="font-bold text-[11px] uppercase tracking-wider text-amber-800">
-                          Traitements en cours :
-                        </p>
-                        <p className="font-semibold text-xs text-slate-900 mt-0.5">
-                          {patient.currentMedications || "Non détaillé"}
-                        </p>
-                        {patient.medicationPrescribedBy && (
-                          <p className="text-[11px] text-amber-800 mt-0.5">
-                            Prescrit par : <span className="font-medium">{patient.medicationPrescribedBy}</span>
-                          </p>
+            <div>
+              <label className="block text-xs font-bold text-slate-800 mb-1.5 flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px] text-slate-500">
+                  stethoscope
+                </span>
+                <span>Motif de consultation &amp; Symptômes</span>
+              </label>
+              <input
+                type="text"
+                value={fieldValues.disease || ""}
+                onChange={(e) => setFieldValue("disease", e.target.value)}
+                placeholder="Ex: Céphalées aiguës, fièvre depuis 48h, bilan de contrôle..."
+                className="w-full px-3.5 py-2.5 text-sm font-medium bg-slate-50/60 focus:bg-white rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition shadow-2xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-800 mb-1.5 flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px] text-slate-500">
+                  description
+                </span>
+                <span>Diagnostic &amp; Examen Clinique</span>
+              </label>
+              <textarea
+                rows={6}
+                value={fieldValues.diagnosis || ""}
+                onChange={(e) => setFieldValue("diagnosis", e.target.value)}
+                placeholder="Observations cliniques, auscultation, palpation, conclusions..."
+                className="w-full px-3.5 py-2.5 text-sm bg-slate-50/60 focus:bg-white rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition shadow-2xs resize-y leading-relaxed"
+              />
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1.5">
+              <label className="block text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px] text-slate-500">assignment</span>
+                <span>Instructions &amp; Conseils au patient à suivre</span>
+              </label>
+              <textarea
+                rows={3}
+                value={fieldValues.notes || ""}
+                onChange={(e) => setFieldValue("notes", e.target.value)}
+                placeholder="Ex: Repos 48h, bien s'hydrater, régime adapté, contrôle dans 7 jours..."
+                className="w-full px-3.5 py-2.5 text-sm bg-white rounded-xl border border-slate-200 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs resize-y leading-relaxed"
+              />
+            </div>
+
+            {/* Champs cliniques personnalisés configurés dans Paramètres */}
+            {consultationFields.filter((f) => f.section === "clinical" && !f.systemKey).length > 0 && (
+              <div className="p-4 rounded-xl bg-slate-50/50 border border-slate-200/80 space-y-3">
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                  Champs cliniques personnalisés
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {consultationFields
+                    .filter((f) => f.section === "clinical" && !f.systemKey)
+                    .map((field) => (
+                      <div key={field.id} className={field.type === "textarea" ? "sm:col-span-2" : ""}>
+                        <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                          {field.label} {field.unit ? `(${field.unit})` : ""}
+                        </label>
+                        {field.type === "textarea" ? (
+                          <textarea
+                            rows={2}
+                            value={fieldValues[field.id] || ""}
+                            onChange={(e) => setFieldValue(field.id, e.target.value)}
+                            placeholder={field.placeholder || ""}
+                            className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                          />
+                        ) : field.type === "select" ? (
+                          <select
+                            value={fieldValues[field.id] || ""}
+                            onChange={(e) => setFieldValue(field.id, e.target.value)}
+                            className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                          >
+                            <option value="">Sélectionner...</option>
+                            {(field.options || []).map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        ) : field.type === "checkbox" ? (
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={fieldValues[field.id] === "Oui"}
+                              onChange={(e) => setFieldValue(field.id, e.target.checked ? "Oui" : "")}
+                              className="w-4 h-4 rounded border-slate-300 text-slate-900"
+                            />
+                            <span>Oui</span>
+                          </label>
+                        ) : (
+                          <input
+                            type={field.type === "number" ? "number" : field.type === "date" ? "date" : "text"}
+                            value={fieldValues[field.id] || ""}
+                            onChange={(e) => setFieldValue(field.id, e.target.value)}
+                            placeholder={field.placeholder || ""}
+                            className="w-full px-3 py-2 text-xs bg-white rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-slate-900"
+                          />
                         )}
                       </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Classement par Pathologies (Permanent dossier patient) */}
-                <div className="pt-2 border-t border-slate-200/70 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                      <span className="material-symbols-outlined text-[13px] text-indigo-600">category</span>
-                      <span>Pathologies classées ({patientPathologies.length})</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowPathologyPicker((prev) => !prev)}
-                      className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer flex items-center gap-0.5"
-                    >
-                      <span className="material-symbols-outlined text-[14px]">
-                        {showPathologyPicker ? "expand_less" : "add_circle"}
-                      </span>
-                      <span>{showPathologyPicker ? "Fermer" : "Classer"}</span>
-                    </button>
-                  </div>
-
-                  {patientPathologies.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {patientPathologies.map((p) => (
-                        <span
-                          key={p}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] font-semibold"
-                        >
-                          <span>{p}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleTogglePathology(p)}
-                            className="text-indigo-400 hover:text-rose-600 cursor-pointer"
-                            title="Retirer"
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {showPathologyPicker && (
-                    <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
-                      <div className="flex gap-1.5">
-                        <input
-                          type="text"
-                          value={newPathologyInput}
-                          onChange={(e) => setNewPathologyInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              if (newPathologyInput.trim()) {
-                                handleTogglePathology(newPathologyInput.trim());
-                                setNewPathologyInput("");
-                              }
-                            }
-                          }}
-                          placeholder="Nouvelle pathologie (ex: Thyroïdite)..."
-                          className="flex-1 px-2.5 py-1 text-[11px] rounded-lg border border-slate-200 focus:outline-none focus:border-slate-900"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (newPathologyInput.trim()) {
-                              handleTogglePathology(newPathologyInput.trim());
-                              setNewPathologyInput("");
-                            }
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold hover:bg-indigo-700 cursor-pointer"
-                        >
-                          Ajouter
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
-                        {availablePathologies.map((cat) => {
-                          const active = patientPathologies.some((p) => p.toLowerCase() === cat.toLowerCase());
-                          return (
-                            <button
-                              key={cat}
-                              type="button"
-                              onClick={() => handleTogglePathology(cat)}
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition cursor-pointer ${
-                                active
-                                  ? "bg-indigo-600 text-white border-indigo-600"
-                                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                              }`}
-                            >
-                              {active ? "✓ " : "+ "}
-                              {cat}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Colonne Droite (6 cols) : Bilans Biologiques & Radiologiques + Pièces Jointes */}
-            <div className="lg:col-span-6 space-y-3.5">
-              <ClinicalInvestigationsPrescription
-                initialBioTests={biologicalTests}
-                initialRadioTests={radiologicalTests}
-                onBioChange={(tests) => {
-                  setBiologicalTests(tests);
-                  void persistInvestigations(tests, investigationSnapshot.current.radio)
-                    .catch((error) => alert(error instanceof Error ? error.message : "Enregistrement des examens impossible."));
-                }}
-                onRadioChange={(tests) => {
-                  setRadiologicalTests(tests);
-                  void persistInvestigations(investigationSnapshot.current.bio, tests)
-                    .catch((error) => alert(error instanceof Error ? error.message : "Enregistrement des examens impossible."));
-                }}
-                onPrintOrder={(type) => {
-                  if (type === "biological") {
-                    triggerPrint("bio_order");
-                  } else {
-                    triggerPrint("radio_order");
-                  }
-                }}
-              />
-
-              {/* Repères Bilans & Documents numérisés pour ce patient */}
-              <div className="p-3 rounded-xl bg-violet-50/50 border border-violet-200/80 text-xs space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold text-violet-900 uppercase tracking-wider flex items-center gap-1">
-                    <span className="material-symbols-outlined text-[14px] text-violet-700">attach_file</span>
-                    <span>Bilans, Radios & Pièces Jointes ({documents.length})</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowDocModal(true)}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-700 hover:text-violet-950 transition cursor-pointer"
-                  >
-                    <span className="material-symbols-outlined text-[14px]">add_circle</span>
-                    <span>Ajouter / Déposer</span>
-                  </button>
-                </div>
-
-                {documents.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {documents.map((d) => (
-                      <button
-                        key={d.id}
-                        type="button"
-                        onClick={() => {
-                          if (d.fileUrl) setActiveDocPreview(d);
-                          else setShowDocModal(true);
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-violet-200 hover:border-violet-400 text-slate-800 text-[11px] font-semibold transition cursor-pointer shadow-2xs"
-                        title={d.notes ? `Observation : ${d.notes}` : d.title}
-                      >
-                        <span className="material-symbols-outlined text-[13px] text-violet-700">
-                          {d.fileUrl ? "visibility" : "description"}
-                        </span>
-                        <span className="truncate max-w-[130px]">{d.title}</span>
-                      </button>
                     ))}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-slate-500 italic">
-                    Aucun document rattaché. Cliquez sur « Ajouter » pour déposer un bilan ou une observation.
-                  </p>
-                )}
+                </div>
               </div>
+            )}
+          </div>
+
+          {/* BLOC 4 : Bilan Biologique & Sanguin / Examens Radiologiques */}
+          <div className="space-y-2">
+            <div className="px-1">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <span className="material-symbols-outlined text-[20px] text-teal-700">biotech</span>
+                <span>4. Bilan Biologique &amp; Sanguin / Examens Radiologiques</span>
+              </h2>
             </div>
+            <ClinicalInvestigationsPrescription
+              initialBioTests={biologicalTests}
+              initialRadioTests={radiologicalTests}
+              onBioChange={(tests) => {
+                setBiologicalTests(tests);
+                void persistInvestigations(tests, investigationSnapshot.current.radio)
+                  .catch((error) => alert(error instanceof Error ? error.message : "Enregistrement des examens impossible."));
+              }}
+              onRadioChange={(tests) => {
+                setRadiologicalTests(tests);
+                void persistInvestigations(investigationSnapshot.current.bio, tests)
+                  .catch((error) => alert(error instanceof Error ? error.message : "Enregistrement des examens impossible."));
+              }}
+              onPrintOrder={(type) => {
+                if (type === "biological") {
+                  triggerPrint("bio_order");
+                } else {
+                  triggerPrint("radio_order");
+                }
+              }}
+            />
+          </div>
+
+          {/* BLOC 5 : Bilans, Radios & Pièces Jointes apportés ou déposés */}
+          <div className="rounded-2xl border border-violet-200/80 bg-violet-50/40 p-5 sm:p-6 space-y-3 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[20px] text-violet-700">attach_file</span>
+                <div>
+                  <h2 className="text-sm font-bold text-violet-950">
+                    5. Bilans, Radios &amp; Pièces Jointes ({documents.length})
+                  </h2>
+                  <p className="text-xs text-violet-900/70">
+                    Documents déposés par l&apos;assistante à l&apos;accueil ou ajoutés pendant la consultation.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDocModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-violet-100 border border-violet-200 text-xs font-bold text-violet-800 transition cursor-pointer shadow-2xs"
+              >
+                <span className="material-symbols-outlined text-[16px]">add_circle</span>
+                <span>Ajouter / Déposer</span>
+              </button>
+            </div>
+
+            {documents.length > 0 ? (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {documents.map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => {
+                      if (d.fileUrl) setActiveDocPreview(d);
+                      else setShowDocModal(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white border border-violet-200 hover:border-violet-400 text-slate-800 text-xs font-semibold transition cursor-pointer shadow-2xs"
+                    title={d.notes ? `Observation : ${d.notes}` : d.title}
+                  >
+                    <span className="material-symbols-outlined text-[16px] text-violet-700">
+                      {d.fileUrl ? "visibility" : "description"}
+                    </span>
+                    <span className="truncate max-w-[200px]">{d.title}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 italic">
+                Aucun document rattaché pour cette visite. Cliquez sur « Ajouter / Déposer » si le patient apporte un bilan ou une radio.
+              </p>
+            )}
           </div>
 
           {/* Pied de formulaire Examen */}
-          <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between">
-            <span className="text-xs text-slate-400 hidden sm:inline">
-              Remplissez les champs nécessaires puis passez à l'étape suivante.
+          <div className="pt-4 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-slate-500">
+              Toutes vos modifications sont sauvegardées automatiquement au fil de la saisie.
             </span>
             <button
               type="submit"
               disabled={isSavingDossier}
-              className="inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer shadow-xs ml-auto disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-6 py-3 rounded-xl font-bold text-xs transition cursor-pointer shadow-xs ml-auto disabled:opacity-50"
             >
               <span>{isSavingDossier ? "Enregistrement..." : "Enregistrer et passer à l'ordonnance"}</span>
               <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
@@ -1455,31 +1488,53 @@ export default function ConsultationClient({
       )}
 
       {/* ============================================================
-          ONGLET 2 : ORDONNANCE MÉDICALE
+          ONGLET 2 : ORDONNANCE MÉDICALE (DESIGN VERTICAL AÉRÉ EN 1 COLONNE)
          ============================================================ */}
       {activeTab === "ordonnance" && (
-        <div className="p-4 sm:p-5 space-y-4">
-          {/* Alerte Vigilance Thérapeutique (Allergies & Antécédents majeurs) */}
-          {(patient.allergies || patient.antecedents) && (
-            <div className="p-3.5 rounded-xl bg-gradient-to-r from-rose-50 via-amber-50/60 to-rose-50 border border-rose-200/90 shadow-2xs flex items-start gap-3">
+        <div className="p-5 sm:p-8 max-w-4xl mx-auto space-y-6">
+          {/* Alerte Vigilance Thérapeutique (Allergies, Antécédents, Traitements, Grossesse / Allaitement) */}
+          {(patientState.allergies ||
+            patientState.antecedents ||
+            patientState.hasCurrentMedication ||
+            (patientState.gender === "F" &&
+              (patientState.gynecoObstetric?.pregnant || patientState.gynecoObstetric?.breastfeeding))) && (
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-rose-50 via-amber-50/60 to-rose-50 border border-rose-200/90 shadow-2xs flex items-start gap-3">
               <div className="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs mt-0.5">
                 <span className="material-symbols-outlined text-[18px]">warning</span>
               </div>
               <div className="flex-1 min-w-0">
                 <h4 className="text-xs font-bold text-rose-950 uppercase tracking-wider">
-                  Vigilance Thérapeutique & Contre-indications
+                  Vigilance Thérapeutique &amp; Contre-indications
                 </h4>
                 <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs">
-                  {patient.allergies && (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-100 text-rose-900 font-bold border border-rose-300">
-                      <span className="material-symbols-outlined text-[14px] text-rose-700">do_not_disturb_on</span>
-                      <span>Allergies connues : {patient.allergies}</span>
+                  {patientState.gender === "F" && patientState.gynecoObstetric?.pregnant && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-200 text-rose-950 font-bold border border-rose-400">
+                      <span className="material-symbols-outlined text-[14px]">pregnant_woman</span>
+                      <span>Grossesse en cours — vigilance médicamenteuse &amp; radiologique</span>
                     </span>
                   )}
-                  {patient.antecedents && (
+                  {patientState.gender === "F" && patientState.gynecoObstetric?.breastfeeding && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-200 text-amber-950 font-bold border border-amber-400">
+                      <span className="material-symbols-outlined text-[14px]">child_care</span>
+                      <span>Allaitement en cours</span>
+                    </span>
+                  )}
+                  {patientState.allergies && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-100 text-rose-900 font-bold border border-rose-300">
+                      <span className="material-symbols-outlined text-[14px] text-rose-700">do_not_disturb_on</span>
+                      <span>Allergies connues : {patientState.allergies}</span>
+                    </span>
+                  )}
+                  {patientState.antecedents && (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 font-bold border border-amber-300">
                       <span className="material-symbols-outlined text-[14px] text-amber-700">medical_information</span>
-                      <span>Antécédents majeurs : {patient.antecedents}</span>
+                      <span>Antécédents médicaux : {patientState.antecedents}</span>
+                    </span>
+                  )}
+                  {patientState.hasCurrentMedication && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-50 text-amber-950 font-bold border border-amber-300">
+                      <span className="material-symbols-outlined text-[14px] text-amber-700">medication</span>
+                      <span>Traitement en cours : {patientState.currentMedications || "Oui"}</span>
                     </span>
                   )}
                 </div>
@@ -1487,138 +1542,57 @@ export default function ConsultationClient({
             </div>
           )}
 
-          {/* Sous-onglets : Ordonnance / Certificat Médical / Demande Confrère */}
-          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
-            <button
-              type="button"
-              onClick={() => setOrdonnanceSubTab("medicines")}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                ordonnanceSubTab === "medicines"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[16px] text-slate-700">medication</span>
-              <span>Ordonnance Médicaments</span>
-              {medicines.filter((m) => m.name.trim().length > 0).length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-slate-900 text-white text-[10px]">
-                  {medicines.filter((m) => m.name.trim().length > 0).length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setOrdonnanceSubTab("certificate")}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                ordonnanceSubTab === "certificate"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[16px] text-teal-600">verified</span>
-              <span>Certificat Médical</span>
-              {medicalCertificate && (
-                <span className="w-2 h-2 rounded-full bg-teal-500" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setOrdonnanceSubTab("referral")}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                ordonnanceSubTab === "referral"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[16px] text-sky-600">forward_to_inbox</span>
-              <span>Demande / Lettre Confrère</span>
-              {referralRequest && (
-                <span className="w-2 h-2 rounded-full bg-sky-500" />
-              )}
-            </button>
-          </div>
-
-          {ordonnanceSubTab === "certificate" && (
-            <ConsultationExtraDocs
-              mode="certificate"
-              patient={patient}
-              settings={settings}
-              disease={fieldValues.disease || ""}
-              diagnosis={fieldValues.diagnosis || ""}
-              biologicalTests={biologicalTests}
-              radiologicalTests={radiologicalTests}
-              certificateData={medicalCertificate}
-              onCertificateChange={setMedicalCertificate}
-              referralData={referralRequest}
-              onReferralChange={setReferralRequest}
-              onToast={showToast}
-            />
-          )}
-
-          {ordonnanceSubTab === "referral" && (
-            <ConsultationExtraDocs
-              mode="referral"
-              patient={patient}
-              settings={settings}
-              disease={fieldValues.disease || ""}
-              diagnosis={fieldValues.diagnosis || ""}
-              biologicalTests={biologicalTests}
-              radiologicalTests={radiologicalTests}
-              certificateData={medicalCertificate}
-              onCertificateChange={setMedicalCertificate}
-              referralData={referralRequest}
-              onReferralChange={setReferralRequest}
-              onToast={showToast}
-            />
-          )}
-
-          {ordonnanceSubTab === "medicines" && (
-            <>
-          {/* Barre d'outils Ordonnance (Ajout + Impression + PDF) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={addMedicine}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs"
-              >
-                <span className="material-symbols-outlined text-[16px]">add</span>
-                <span>Ajouter un médicament</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowLoadProtocolModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200/90 text-xs font-bold transition cursor-pointer shadow-2xs"
-                title="Charger un protocole d'ordonnance prédéfini"
-              >
-                <span className="material-symbols-outlined text-[16px] text-indigo-700">bookmark</span>
-                <span>Protocoles types ({protocols.length})</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setProtocolName(fieldValues.disease || "");
-                  setShowSaveProtocolModal(true);
-                }}
-                disabled={medicines.filter((m) => m.name.trim().length > 0).length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-bold transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Enregistrer cette ordonnance comme protocole type réutilisable"
-              >
-                <span className="material-symbols-outlined text-[16px] text-slate-600">bookmark_add</span>
-                <span>Enregistrer protocole</span>
-              </button>
-
+          {/* BLOC 1 : ORDONNANCE MÉDICAMENTS */}
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-[20px] text-slate-700">medication</span>
+                <h2 className="text-sm font-bold text-slate-900">1. Ordonnance Médicaments</h2>
+              </div>
               {settings?.prescriptionTemplateUrl && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                   Template personnalisé
                 </span>
               )}
             </div>
+
+            {/* Barre d'outils Ordonnance (Ajout + Impression + PDF) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={addMedicine}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+                >
+                  <span className="material-symbols-outlined text-[16px]">add</span>
+                  <span>Ajouter un médicament</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLoadProtocolModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200/90 text-xs font-bold transition cursor-pointer shadow-2xs"
+                  title="Charger un protocole d'ordonnance prédéfini"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-indigo-700">bookmark</span>
+                  <span>Protocoles types ({protocols.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProtocolName(fieldValues.disease || "");
+                    setShowSaveProtocolModal(true);
+                  }}
+                  disabled={medicines.filter((m) => m.name.trim().length > 0).length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-bold transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Enregistrer cette ordonnance comme protocole type réutilisable"
+                >
+                  <span className="material-symbols-outlined text-[16px] text-slate-600">bookmark_add</span>
+                  <span>Enregistrer protocole</span>
+                </button>
+              </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               <button
@@ -1667,7 +1641,7 @@ export default function ConsultationClient({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab("cloture")}
+                  onClick={() => switchTab("cloture")}
                   className="px-4 py-2 text-slate-600 font-semibold text-xs hover:bg-slate-100 rounded-xl border border-slate-200 transition cursor-pointer"
                 >
                   Sans ordonnance →
@@ -1753,14 +1727,135 @@ export default function ConsultationClient({
               ))}
             </div>
           )}
-            </>
-          )}
+          </div>
+
+          {/* BLOC 2 : CERTIFICAT MÉDICAL (DÉSACTIVÉ PAR DÉFAUT) */}
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[20px] text-teal-600">verified</span>
+                  <h2 className="text-sm font-bold text-slate-900">2. Certificat Médical</h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Repos / arrêt de travail, aptitude sportive ou scolaire, certificat de présence.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEnableCertificate(false);
+                    setMedicalCertificate(null);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    !enableCertificate
+                      ? "bg-slate-100 text-slate-900 border border-slate-300 shadow-2xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Non
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEnableCertificate(true)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    enableCertificate
+                      ? "bg-slate-900 text-white shadow-2xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Oui
+                </button>
+              </div>
+            </div>
+
+            {enableCertificate && (
+              <ConsultationExtraDocs
+                mode="certificate"
+                patient={patientState}
+                settings={settings}
+                disease={fieldValues.disease || ""}
+                diagnosis={fieldValues.diagnosis || ""}
+                biologicalTests={biologicalTests}
+                radiologicalTests={radiologicalTests}
+                certificateData={medicalCertificate}
+                onCertificateChange={setMedicalCertificate}
+                referralData={referralRequest}
+                onReferralChange={setReferralRequest}
+                onToast={showToast}
+                visitDate={visitPrintDate}
+              />
+            )}
+          </div>
+
+          {/* BLOC 3 : DEMANDE / LETTRE POUR UN AUTRE MÉDECIN (DÉSACTIVÉ PAR DÉFAUT) */}
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="material-symbols-outlined text-[20px] text-sky-600">forward_to_inbox</span>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    3. Demande d&apos;examen / Lettre Confrère
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Échographie, imagerie médicale, lettre d&apos;orientation ou avis spécialisé.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEnableReferral(false);
+                    setReferralRequest(null);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    !enableReferral
+                      ? "bg-slate-100 text-slate-900 border border-slate-300 shadow-2xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Non
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEnableReferral(true)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    enableReferral
+                      ? "bg-slate-900 text-white shadow-2xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Oui
+                </button>
+              </div>
+            </div>
+
+            {enableReferral && (
+              <ConsultationExtraDocs
+                mode="referral"
+                patient={patientState}
+                settings={settings}
+                disease={fieldValues.disease || ""}
+                diagnosis={fieldValues.diagnosis || ""}
+                biologicalTests={biologicalTests}
+                radiologicalTests={radiologicalTests}
+                certificateData={medicalCertificate}
+                onCertificateChange={setMedicalCertificate}
+                referralData={referralRequest}
+                onReferralChange={setReferralRequest}
+                onToast={showToast}
+                visitDate={visitPrintDate}
+              />
+            )}
+          </div>
 
           {/* Pied de navigation Ordonnance */}
           <div className="pt-3.5 border-t border-slate-100 flex items-center justify-between">
             <button
               type="button"
-              onClick={() => setActiveTab("dossier")}
+              onClick={() => switchTab("dossier")}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-slate-700 bg-slate-100 hover:bg-slate-200 text-xs font-semibold transition cursor-pointer"
             >
               <span className="material-symbols-outlined text-[16px]">arrow_back</span>
@@ -1780,32 +1875,35 @@ export default function ConsultationClient({
       )}
 
       {/* ============================================================
-          ONGLET 3 : HONORAIRES & CLÔTURE DE CONSULTATION
+          ONGLET 3 : HONORAIRES & CLÔTURE (DESIGN VERTICAL AÉRÉ)
          ============================================================ */}
       {activeTab === "cloture" && (
         <form
           id="consultation-finish-form"
           onSubmit={handleFinish}
-          className="p-4 sm:p-6 max-w-xl mx-auto space-y-5"
+          className="p-5 sm:p-8 max-w-4xl mx-auto space-y-6"
         >
-          <div className="pb-3 border-b border-slate-200/80 space-y-2.5">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-3">
             {initialData.status === "finished" && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
                 <span className="material-symbols-outlined text-[18px] text-amber-700 shrink-0">edit_note</span>
                 <span>
                   <strong>Consultation déjà clôturée (Mode édition) :</strong> vous pouvez mettre à jour les informations sans réinitialiser un règlement déjà encaissé.
                 </span>
               </div>
             )}
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">Honoraires & Clôture de la visite</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Le montant sera transmis automatiquement à l'accueil pour encaissement par l'assistante.
-              </p>
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-[20px] text-slate-700">payments</span>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Honoraires &amp; Clôture de la visite</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Le montant consolidé sera transmis automatiquement à l&apos;accueil pour encaissement par l&apos;assistante.
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="space-y-4">
+          <div className="space-y-6">
             {/* Option directe : Consultation gratuite / Contrôle (0 DH) */}
             <div className={`p-3.5 rounded-2xl border transition-all ${
               isFreeConsultation
@@ -1895,6 +1993,7 @@ export default function ConsultationClient({
                   <div className="relative">
                     <input
                       type="number"
+                      min={0}
                       value={consultationFee}
                       onChange={(e) => setConsultationFee(e.target.value)}
                       placeholder="250"
@@ -2127,11 +2226,11 @@ export default function ConsultationClient({
             )}
 
             {/* Mode de règlement prévu */}
-            <div>
-              <label className="block text-xs font-bold text-slate-800 mb-1.5">
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-3">
+              <label className="block text-xs font-bold text-slate-900">
                 Mode de règlement prévu
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 {[
                   { id: "cash", label: "Espèces", icon: "payments" },
                   { id: "card", label: "Carte", icon: "credit_card" },
@@ -2161,15 +2260,15 @@ export default function ConsultationClient({
             </div>
 
             {/* Prochain RDV de contrôle */}
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <label className="block text-xs font-bold text-slate-800">
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-2xs space-y-2.5">
+              <label className="block text-xs font-bold text-slate-900">
                 Prochain rendez-vous de contrôle <span className="text-slate-400 font-normal">(optionnel)</span>
               </label>
               <div>
                 <input
                   type="date"
                   name="nextAppointment"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                  className="w-full sm:w-72 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none"
                 />
               </div>
             </div>
@@ -2224,7 +2323,7 @@ export default function ConsultationClient({
           <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row gap-2.5">
             <button
               type="button"
-              onClick={() => setActiveTab("ordonnance")}
+              onClick={() => switchTab("ordonnance")}
               className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <span className="material-symbols-outlined text-[16px]">arrow_back</span>
@@ -2255,6 +2354,8 @@ export default function ConsultationClient({
               <span>
                 {isFinishing
                   ? "Enregistrement en cours..."
+                  : isRetroactiveMode
+                  ? "Valider le dossier et enregistrer le règlement"
                   : isFreeConsultation || paymentMethod === "free"
                   ? "Valider la visite (0 DH — Sans encaissement)"
                   : "Clôturer et envoyer à l'assistante"}
@@ -2265,46 +2366,51 @@ export default function ConsultationClient({
       )}
 
       {/* ============================================================
-          ONGLET 0 : HISTORIQUE PATIENT & VISITES ANTÉRIEURES
+          POPUP MODAL : HISTORIQUE PATIENT & VISITES ANTÉRIEURES
          ============================================================ */}
-      {activeTab === "history" && hasHistory && (
-        <div className="p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Historique des visites antérieures ({filteredPastVisits.length})
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Consultez les ordonnances, diagnostics et constantes des visites passées.
-              </p>
-            </div>
+      {showHistoryModal && hasHistory && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowHistoryModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Historique médical — {patientState.lastName} {patientState.firstName} ({filteredPastVisits.length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Consultez les ordonnances, diagnostics et constantes des visites passées.
+                </p>
+              </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab("dossier")}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shrink-0"
-              >
-                <span className="material-symbols-outlined text-[15px]">edit_note</span>
-                <span>Reprendre l'examen</span>
-              </button>
-
-              <div className="relative w-full sm:w-60">
-                <span className="material-symbols-outlined text-[16px] text-slate-400 absolute left-3 top-1/2 -translate-y-1/2">
-                  search
-                </span>
-                <input
-                  type="text"
-                  value={historySearch}
-                  onChange={(e) => setHistorySearch(e.target.value)}
-                  placeholder="Rechercher..."
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-slate-900"
-                />
+              <div className="flex items-center gap-2">
+                <div className="relative w-full sm:w-56">
+                  <span className="material-symbols-outlined text-[16px] text-slate-400 absolute left-3 top-1/2 -translate-y-1/2">
+                    search
+                  </span>
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Rechercher..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryModal(false)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shrink-0"
+                >
+                  Fermer
+                </button>
               </div>
             </div>
-          </div>
 
-          <div className="space-y-3">
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1">
             {filteredPastVisits.map((pv, idx) => {
               const isOpen = expandedVisits[pv.id] ?? false;
               const pastBmi = computePastBmi(pv.weight, pv.height);
@@ -2442,6 +2548,7 @@ export default function ConsultationClient({
                 </div>
               );
             })}
+            </div>
           </div>
         </div>
       )}
@@ -2449,11 +2556,11 @@ export default function ConsultationClient({
       {/* Impression Invisible Ordonnance */}
       {printDoc === "prescription" && (
         <PrescriptionPDF
-          patient={patient}
+          patient={patientState}
           medicines={medicines.filter((m) => m.name.trim().length > 0)}
           biologicalTests={biologicalTests}
           radiologicalTests={radiologicalTests}
-          date={new Date()}
+          date={visitPrintDate}
           diagnosis={fieldValues.diagnosis || null}
           symptoms={fieldValues.disease || null}
           vitalsSummary={[
@@ -2475,13 +2582,13 @@ export default function ConsultationClient({
       {/* Impression Invisible Reçu */}
       {printDoc === "receipt" && (
         <ReceiptPDF
-          patient={patient}
+          patient={patientState}
           amount={isFreeConsultation ? "0" : String(totalAmount)}
           consultationFee={isFreeConsultation ? 0 : parseFloat(consultationFee) || 0}
           consultationIsRefundable={consultationIsRefundable}
           additionalActs={isFreeConsultation ? [] : additionalActs.filter((a) => a.name.trim().length > 0)}
           paymentMethod={isFreeConsultation ? "free" : paymentMethod}
-          date={new Date()}
+          date={visitPrintDate}
           visitId={visitId}
           settings={settings}
         />
@@ -2491,9 +2598,9 @@ export default function ConsultationClient({
       {printDoc === "bio_order" && (
         <InvestigationOrderPDF
           type="biological"
-          patient={patient}
+          patient={patientState}
           items={biologicalTests}
-          date={new Date()}
+          date={visitPrintDate}
           clinicalRenseignements={fieldValues.diagnosis || fieldValues.disease}
           settings={settings}
         />
@@ -2503,9 +2610,9 @@ export default function ConsultationClient({
       {printDoc === "radio_order" && (
         <InvestigationOrderPDF
           type="radiological"
-          patient={patient}
+          patient={patientState}
           items={radiologicalTests}
-          date={new Date()}
+          date={visitPrintDate}
           clinicalRenseignements={fieldValues.diagnosis || fieldValues.disease}
           settings={settings}
         />
@@ -2953,7 +3060,7 @@ export default function ConsultationClient({
       {/* Visualiseur Modal Haute Résolution de Document / Bilan */}
       {activeDocPreview && (
         <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -3016,9 +3123,9 @@ export default function ConsultationClient({
                   </div>
                 ) : (
                   <iframe
-                    src={activeDocPreview.fileUrl}
+                    src={`${activeDocPreview.fileUrl}#toolbar=0&navpanes=0&view=FitH`}
                     title={activeDocPreview.title}
-                    className="w-full h-[60vh] rounded-xl border border-slate-300 bg-white shadow-sm"
+                    className="w-full h-[72vh] rounded-xl border border-slate-200 bg-white shadow-sm"
                   />
                 )
               ) : (

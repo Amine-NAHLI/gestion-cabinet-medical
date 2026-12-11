@@ -9,35 +9,62 @@ import { eq, and, ne, desc, inArray } from "drizzle-orm";
 import { getTenantClinicId } from "@/lib/tenant";
 import Link from "next/link";
 import ConsultationClient from "./ConsultationClient";
-import { canConsult, getClinicActor } from "@/lib/clinicActor";
+import { canConsult, canEditClinical, getClinicActor } from "@/lib/clinicActor";
+import type { LifestyleHabitsData, GynecoObstetricData } from "@/actions/patients";
 import { markConsultationActive } from "@/actions/consultation";
 
 export const dynamic = "force-dynamic";
 
-export default async function ConsultationPage({ params }: { params: Promise<{ visitId: string }> }) {
+export default async function ConsultationPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ visitId: string }>;
+  searchParams?: Promise<{ tab?: string }>;
+}) {
   const actor = await getClinicActor();
-  if (!canConsult(actor)) redirect("/dashboard");
-  const user = actor!;
+  if (!actor) redirect("/login");
+  const user = actor;
 
-  const resolvedParams = await params;
+  const [resolvedParams, resolvedSearchParams] = await Promise.all([
+    params,
+    searchParams ?? Promise.resolve({} as { tab?: string }),
+  ]);
+  const initialTab = resolvedSearchParams.tab === "cloture" ? "cloture" : "dossier";
   const visitId = parseInt(resolvedParams.visitId, 10);
+  if (!Number.isInteger(visitId) || visitId <= 0) {
+    redirect("/dashboard");
+  }
   const clinicId = user.clinicId;
 
   // Vérification stricte que cette consultation appartient bien à ce cabinet médical
-  const visitArray = await db
-    .select()
-    .from(visits)
-    .innerJoin(patients, eq(visits.patientId, patients.id))
-    .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId)));
+  const [visitArray, settings] = await Promise.all([
+    db
+      .select()
+      .from(visits)
+      .innerJoin(patients, eq(visits.patientId, patients.id))
+      .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId))),
+    getClinicSettings(),
+  ]);
 
   if (visitArray.length === 0) {
     redirect("/dashboard");
   }
   const visit = visitArray[0];
+  const isRetroactiveMode = Boolean(visit.visits.isRetroactivePending);
+  const handlerRole = (settings as { retroactiveHandlerRole?: string }).retroactiveHandlerRole ?? "doctor";
+  const canAssistantRetroactive =
+    user.role === "assistant" && isRetroactiveMode && handlerRole === "assistant";
+
+  if (!canConsult(actor) && !canAssistantRetroactive) {
+    redirect("/dashboard");
+  }
+
   const patientId = visit.patients.id;
 
-  // Si la consultation n'est pas encore marquée active ('consulting'), on l'active en BDD
+  // Si la consultation n'est pas encore marquée active ('consulting'), on l'active en BDD (hors rattrapage rétroactif)
   if (
+    !isRetroactiveMode &&
     visit.visits.status !== "consulting" &&
     visit.visits.status !== "finished" &&
     visit.visits.status !== "cancelled"
@@ -47,8 +74,8 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
     visit.visits.status = "consulting";
   }
 
-  // Charger en parallèle : ordonnance courante, historique complet des visites passées, RDV, paramètres cabinet et protocoles
-  const [prescriptionArray, previousVisitsRaw, patientAppointmentsRaw, settings, protocols] = await Promise.all([
+  // Charger en parallèle : ordonnance courante, historique complet des visites passées, RDV et protocoles
+  const [prescriptionArray, previousVisitsRaw, patientAppointmentsRaw, protocols] = await Promise.all([
     db.select().from(prescriptions).where(eq(prescriptions.visitId, visitId)),
     db
       .select()
@@ -67,7 +94,6 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
       .from(appointments)
       .where(and(eq(appointments.patientId, patientId), eq(appointments.clinicId, clinicId)))
       .orderBy(desc(appointments.date)),
-    getClinicSettings(),
     getPrescriptionTemplates(),
   ]);
 
@@ -138,6 +164,8 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
     pathologies: Array.isArray(visit.patients.pathologies)
       ? (visit.patients.pathologies as string[])
       : [],
+    lifestyleHabits: (visit.patients.lifestyleHabits as LifestyleHabitsData | null) ?? null,
+    gynecoObstetric: (visit.patients.gynecoObstetric as GynecoObstetricData | null) ?? null,
     createdAt: visit.patients.createdAt.toISOString(),
   };
 
@@ -167,6 +195,9 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
   return (
     <ConsultationClient
       isSubstitute={Boolean(user.isSubstitute)}
+      canEditPatientClinical={canEditClinical(actor) || canAssistantRetroactive}
+      isRetroactiveMode={isRetroactiveMode}
+      initialTab={initialTab}
       visitId={visitId}
       initialData={serializedCurrentVisit}
       patient={serializedPatient}

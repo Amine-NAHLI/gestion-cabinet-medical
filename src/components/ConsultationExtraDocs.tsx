@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { MedicalCertificateData, ReferralRequestData } from "@/actions/consultation";
 import { saveCustomDocumentType } from "@/actions/settings";
 import {
@@ -9,6 +9,7 @@ import {
   openReferralPdfForPrint,
   downloadReferralPdf,
 } from "@/lib/prescriptionTemplateUtils";
+import { getLocalDateIso } from "@/lib/dateUtils";
 
 const DEFAULT_CERTIFICATE_TYPES = [
   "Repos / Arrêt de travail",
@@ -30,7 +31,7 @@ function addDaysIso(startIso: string, days: number): string {
   const base = startIso ? new Date(`${startIso}T12:00:00`) : new Date();
   if (isNaN(base.getTime())) return "";
   base.setDate(base.getDate() + Math.max(0, days));
-  return base.toISOString().slice(0, 10);
+  return getLocalDateIso(base);
 }
 
 function formatFrDate(iso?: string | null): string {
@@ -58,6 +59,7 @@ interface ConsultationExtraDocsProps {
   referralData: ReferralRequestData | null;
   onReferralChange: (data: ReferralRequestData | null) => void;
   onToast: (msg: string) => void;
+  visitDate?: Date;
 }
 
 export default function ConsultationExtraDocs({
@@ -73,6 +75,7 @@ export default function ConsultationExtraDocs({
   referralData,
   onReferralChange,
   onToast,
+  visitDate,
 }: ConsultationExtraDocsProps) {
   const [customCertTypes, setCustomCertTypes] = useState<string[]>(
     Array.isArray(settings?.customCertificateTypes) ? settings.customCertificateTypes : []
@@ -111,7 +114,7 @@ export default function ConsultationExtraDocs({
 
   const doctorLabel = settings?.doctorName?.trim() || "le médecin soussigné";
   const patientFullName = `${patient.lastName.toUpperCase()} ${patient.firstName}`;
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalDateIso(visitDate || new Date());
 
   function buildCertificateBody(type: string, days: number, startIso: string): string {
     const endIso = addDaysIso(startIso, days);
@@ -135,6 +138,20 @@ export default function ConsultationExtraDocs({
     endDate: addDaysIso(todayIso, 3),
     body: buildCertificateBody(DEFAULT_CERTIFICATE_TYPES[0], 3, todayIso),
   };
+
+  useEffect(() => {
+    if (mode === "certificate" && !certificateData) {
+      onCertificateChange({
+        type: DEFAULT_CERTIFICATE_TYPES[0],
+        durationDays: 3,
+        startDate: todayIso,
+        endDate: addDaysIso(todayIso, 3),
+        body: buildCertificateBody(DEFAULT_CERTIFICATE_TYPES[0], 3, todayIso),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, certificateData]);
 
   const activeReferral: ReferralRequestData = referralData || {
     type: DEFAULT_REFERRAL_TYPES[0],
@@ -234,7 +251,7 @@ export default function ConsultationExtraDocs({
                   openCertificatePdfForPrint({
                     patient,
                     certificate: activeCert,
-                    date: new Date(),
+                    date: visitDate || new Date(),
                     settings,
                   });
                 }}
@@ -251,7 +268,7 @@ export default function ConsultationExtraDocs({
                   downloadCertificatePdf({
                     patient,
                     certificate: activeCert,
-                    date: new Date(),
+                    date: visitDate || new Date(),
                     settings,
                   });
                   onToast("Certificat médical téléchargé");
@@ -469,7 +486,7 @@ export default function ConsultationExtraDocs({
                 openReferralPdfForPrint({
                   patient,
                   referral: activeReferral,
-                  date: new Date(),
+                  date: visitDate || new Date(),
                   settings,
                 });
               }}
@@ -486,7 +503,7 @@ export default function ConsultationExtraDocs({
                 downloadReferralPdf({
                   patient,
                   referral: activeReferral,
-                  date: new Date(),
+                  date: visitDate || new Date(),
                   settings,
                 });
                 onToast("Demande confraternelle téléchargée");
