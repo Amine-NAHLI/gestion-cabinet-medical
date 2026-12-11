@@ -104,7 +104,7 @@ export default function PrescriptionPDF({
           }
         `}} />
         <div
-          className="hidden print:block print:fixed print:inset-0 print:bg-white print:z-[99999] w-full h-screen overflow-hidden"
+          className="hidden print:block print:relative print:bg-white print:z-[99999] w-full min-h-screen print:overflow-visible"
           style={{ WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}
         >
         {/* Image de fond plein cadre */}
@@ -208,7 +208,7 @@ export default function PrescriptionPDF({
           }
         `}} />
         <div
-          className="hidden print:block print:fixed print:inset-0 print:bg-white print:z-[99999] text-slate-900 w-full h-screen overflow-hidden"
+          className="hidden print:block print:relative print:bg-white print:z-[99999] text-slate-900 w-full min-h-screen print:overflow-visible"
           style={{ WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}
         >
           {/* Patient & Date positionnés librement */}
@@ -397,7 +397,7 @@ export default function PrescriptionPDF({
         }
       `}} />
       <div
-        className={`hidden print:block print:fixed print:inset-0 print:bg-white print:z-[99999] text-slate-900 w-full min-h-screen ${
+        className={`hidden print:block print:static print:bg-white print:z-[99999] text-slate-900 w-full min-h-screen ${
           isA5 ? "p-8 max-w-[148mm]" : "p-12 max-w-[210mm]"
         } mx-auto`}
         style={{ WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}

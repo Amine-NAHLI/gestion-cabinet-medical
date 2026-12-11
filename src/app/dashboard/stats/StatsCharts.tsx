@@ -220,7 +220,7 @@ export default function StatsCharts({
       filteredVisits.forEach(v => {
         if (v.paymentStatus === 'paid') {
           const effectiveDate = new Date(v.paidAt || v.createdAt);
-          const key = effectiveDate.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
+          const key = effectiveDate.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: '2-digit' });
           dateMap[key] = (dateMap[key] || 0) + v.amountToPay;
         }
       });
@@ -543,7 +543,7 @@ export default function StatsCharts({
 
       // 6. Tableau détaillé des prestations (avec actes complémentaires, remboursable et praticien)
       const tableData = filteredVisits.map((v, idx) => {
-        const d = new Date(v.createdAt);
+        const d = new Date(v.paidAt || v.createdAt);
         const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
         const timeStr = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
         const patientName = [v.patientLastName, v.patientFirstName].filter(Boolean).join(' ').toUpperCase() || `Patient #${v.id}`;
@@ -919,7 +919,7 @@ export default function StatsCharts({
                   </tr>
                 ) : (
                   filteredVisits.map((visit) => {
-                    const d = new Date(visit.createdAt);
+                    const d = new Date(visit.paidAt || visit.createdAt);
                     const dateFormatted = d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
                     const timeFormatted = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
                     const isPaid = visit.paymentStatus === 'paid';

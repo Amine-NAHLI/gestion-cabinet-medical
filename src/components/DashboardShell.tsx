@@ -30,6 +30,8 @@ interface DashboardShellProps {
   unreadChatCount?: number;
   activeConsultation?: ActiveConsultationInfo | null;
   todayStr: string;
+  retroactivePendingCount?: number;
+  retroactiveHandlerRole?: string;
   plan?: string;
   secretaryPermissions?: {
     showVitals?: boolean;
@@ -74,6 +76,8 @@ export default function DashboardShell({
   unreadChatCount = 0,
   activeConsultation = null,
   todayStr,
+  retroactivePendingCount = 0,
+  retroactiveHandlerRole = "doctor",
   plan = "pro",
   secretaryPermissions,
   isSubstitute = false,
@@ -248,9 +252,25 @@ export default function DashboardShell({
   const canAssistantSeeAppointments = (!isAssistant || (secretaryPermissions?.canAccessAppointments ?? true)) && subCanAppointments;
   const canAssistantSeeDirectory = (!isAssistant || (secretaryPermissions?.canAccessDirectory ?? true)) && (!isSubstitute || subHistoryScope !== "none");
   const canAssistantSeeStats = !isAssistant || (secretaryPermissions?.canAccessStats ?? true);
-  const canAssistantSeeSettings = !isAssistant || (secretaryPermissions?.canAccessSettings ?? true);
+  const canAssistantSeeSettings = !isSubstitute && (!isAssistant || (secretaryPermissions?.canAccessSettings ?? true));
+  const canSeeRetroactive =
+    retroactivePendingCount > 0 &&
+    ((isDoctor && !isSubstitute && retroactiveHandlerRole !== "assistant") ||
+      (isAssistant && retroactiveHandlerRole === "assistant"));
 
   const primaryItems = [
+    ...(canSeeRetroactive
+      ? [
+          {
+            href: "/dashboard/retroactive",
+            label: "Rattrapage dossiers",
+            icon: "history_edu",
+            exact: false,
+            tourId: "retroactive",
+            badgeCount: retroactivePendingCount,
+          },
+        ]
+      : []),
     { href: "/dashboard", label: "Tableau de bord", icon: "grid_view", exact: true, tourId: "dashboard" },
     ...(canAssistantSeeQueue
       ? [
@@ -386,7 +406,7 @@ export default function DashboardShell({
             </span>
             {expanded && <span className="truncate flex-1">{item.label}</span>}
             {expanded && item.badgeText ? (
-              <span className="px-1.5 py-0.2 rounded bg-slate-900 text-white text-[9px] font-bold uppercase tracking-wider shrink-0 shadow-2xs">
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[9px] font-bold uppercase tracking-wider shrink-0 shadow-2xs">
                 {item.badgeText}
               </span>
             ) : null}
@@ -698,7 +718,7 @@ export default function DashboardShell({
               <span className="material-symbols-outlined text-[17px] text-slate-600">forum</span>
               <span className="hidden sm:inline">Interphone</span>
               {(notifCounts.interphone > 0 || chatUnread > 0) && (
-                <span className="inline-flex items-center justify-center px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-600 text-white animate-pulse">
+                <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white animate-pulse">
                   {Math.max(notifCounts.interphone, chatUnread)}
                 </span>
               )}

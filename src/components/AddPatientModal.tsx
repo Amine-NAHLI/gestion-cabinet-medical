@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { addPatientAndVisit, searchPatients, createVisitForExistingPatient } from "@/actions/patients";
 import { calculateAgeFromBirthDate } from "@/lib/ageUtils";
+import { getLocalDateIso } from "@/lib/dateUtils";
 
 export default function AddPatientModal() {
   const router = useRouter();
@@ -17,12 +18,12 @@ export default function AddPatientModal() {
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [mutuelleChoice, setMutuelleChoice] = useState("");
   const [customMutuelle, setCustomMutuelle] = useState("");
+  const todayIso = getLocalDateIso();
+  const [visitDate, setVisitDate] = useState(todayIso);
+  const isPastVisitDate = Boolean(visitDate && visitDate < todayIso);
   const [birthDate, setBirthDate] = useState("");
   const computedAge = calculateAgeFromBirthDate(birthDate);
   const [city, setCity] = useState("");
-  const [hasCurrentMedication, setHasCurrentMedication] = useState(false);
-  const [currentMedications, setCurrentMedications] = useState("");
-  const [medicationPrescribedBy, setMedicationPrescribedBy] = useState("");
 
   // Constantes accueil optionnelles
   const [showVitals, setShowVitals] = useState(false);
@@ -135,11 +136,9 @@ export default function AddPatientModal() {
     setFeedbackMsg(null);
     setMutuelleChoice("");
     setCustomMutuelle("");
+    setVisitDate(todayIso);
     setBirthDate("");
     setCity("");
-    setHasCurrentMedication(false);
-    setCurrentMedications("");
-    setMedicationPrescribedBy("");
     setShowVitals(false);
     setBloodPressure("");
     setHeartRate("");
@@ -158,6 +157,7 @@ export default function AddPatientModal() {
   async function handleSelectExisting(patientId: number) {
     setIsLoading(true);
     const res = await createVisitForExistingPatient(patientId, {
+      visitDate,
       bloodPressure: bloodPressure || null,
       heartRate: heartRate ? parseInt(heartRate, 10) : null,
       temperature: temperature || null,
@@ -276,7 +276,40 @@ export default function AddPatientModal() {
 
               {/* ONGLET 1 : RECHERCHE PATIENT EXISTANT */}
               {tab === "search" && (
-                <div className="p-6 space-y-4">
+                <div className="p-6 space-y-4 max-h-[75dvh] overflow-y-auto">
+                  {/* Date de visite (aujourd'hui par défaut, ou date passée si absence) */}
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px] text-slate-600">calendar_today</span>
+                        <span>Date de la visite</span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="date"
+                          max={todayIso}
+                          value={visitDate}
+                          onChange={(e) => setVisitDate(e.target.value || todayIso)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:border-teal-600 focus:outline-none"
+                        />
+                        {isPastVisitDate && (
+                          <button
+                            type="button"
+                            onClick={() => setVisitDate(todayIso)}
+                            className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
+                          >
+                            Aujourd&apos;hui
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {isPastVisitDate && (
+                      <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                        Saisie rétroactive : ce patient sera enregistré directement dans l&apos;historique à la date choisie sans passer par la salle d&apos;attente d&apos;aujourd&apos;hui.
+                      </p>
+                    )}
+                  </div>
+
                   <div className="relative">
                     <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-lg">
                       search
@@ -335,9 +368,9 @@ export default function AddPatientModal() {
                           type="button"
                           disabled={isLoading}
                           onClick={() => handleSelectExisting(p.id)}
-                          className="bg-teal-600 hover:bg-teal-500 text-white px-3.5 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shadow-xs cursor-pointer disabled:opacity-50"
+                          className="bg-teal-600 hover:bg-teal-500 text-white px-3.5 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shadow-xs cursor-pointer disabled:opacity-50 shrink-0"
                         >
-                          Admettre
+                          {isPastVisitDate ? "Enregistrer (passé)" : "Admettre"}
                         </button>
                       </div>
                     ))}
@@ -474,6 +507,40 @@ export default function AddPatientModal() {
               {/* ONGLET 2 : NOUVEAU PATIENT */}
               {tab === "new" && (
                 <form onSubmit={handleSubmitNew} className="p-4 sm:p-6 space-y-4 max-h-[75dvh] overflow-y-auto">
+                  {/* Date de visite (aujourd'hui par défaut, ou date passée si absence) */}
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[16px] text-slate-600">calendar_today</span>
+                        <span>Date de la visite</span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="date"
+                          name="visitDate"
+                          max={todayIso}
+                          value={visitDate}
+                          onChange={(e) => setVisitDate(e.target.value || todayIso)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:border-teal-600 focus:outline-none"
+                        />
+                        {isPastVisitDate && (
+                          <button
+                            type="button"
+                            onClick={() => setVisitDate(todayIso)}
+                            className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
+                          >
+                            Aujourd&apos;hui
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {isPastVisitDate && (
+                      <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                        Saisie rétroactive : le dossier sera créé et enregistré directement dans l&apos;historique à cette date passée.
+                      </p>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">Nom de famille *</label>
@@ -521,7 +588,7 @@ export default function AddPatientModal() {
                         type="date"
                         name="birthDate"
                         required
-                        max={new Date().toISOString().split("T")[0]}
+                        max={todayIso}
                         value={birthDate}
                         onChange={(e) => setBirthDate(e.target.value)}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition-all"
@@ -620,96 +687,6 @@ export default function AddPatientModal() {
                       name="mutuelle"
                       value={mutuelleChoice === "Autre" ? customMutuelle.trim() : mutuelleChoice}
                     />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3.5">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Allergies connues</label>
-                      <input 
-                        type="text" 
-                        name="allergies" 
-                        placeholder="Ex: Pénicilline, AINS, Pollen..." 
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition-all" 
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Antécédents majeurs</label>
-                      <input 
-                        type="text" 
-                        name="antecedents" 
-                        placeholder="Ex: HTA, Diabète, Asthme..." 
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 focus:outline-none transition-all" 
-                      />
-                    </div>
-                  </div>
-
-                  {/* Traitements en cours */}
-                  <div className="p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                        <span className="material-symbols-outlined text-amber-700 text-base">medication</span>
-                        <span>Prend des médicaments actuellement ?</span>
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setHasCurrentMedication(false)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                            !hasCurrentMedication
-                              ? "bg-white text-slate-800 shadow-xs border border-slate-300"
-                              : "text-slate-500 hover:text-slate-800"
-                          }`}
-                        >
-                          Non
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setHasCurrentMedication(true)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                            hasCurrentMedication
-                              ? "bg-amber-600 text-white shadow-xs"
-                              : "text-slate-500 hover:text-slate-800"
-                          }`}
-                        >
-                          Oui
-                        </button>
-                      </div>
-                    </div>
-
-                    <input type="hidden" name="hasCurrentMedication" value={hasCurrentMedication ? "true" : "false"} />
-
-                    {hasCurrentMedication && (
-                      <div className="space-y-2.5 pt-2 border-t border-amber-200/70">
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                            Médicaments pris actuellement *
-                          </label>
-                          <textarea
-                            rows={2}
-                            name="currentMedications"
-                            value={currentMedications}
-                            onChange={(e) => setCurrentMedications(e.target.value)}
-                            placeholder="Ex: Kardegic 75mg, Glucophage 1000mg, Tahor..."
-                            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 focus:outline-none"
-                            required={hasCurrentMedication}
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                            Ces médicaments sont prescrits par qui ? *
-                          </label>
-                          <input
-                            type="text"
-                            name="medicationPrescribedBy"
-                            value={medicationPrescribedBy}
-                            onChange={(e) => setMedicationPrescribedBy(e.target.value)}
-                            placeholder="Ex: Cardiologue, Médecin traitant, Automédication..."
-                            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 focus:outline-none"
-                            required={hasCurrentMedication}
-                          />
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                   {/* Constantes prises à l'accueil (Optionnel) */}

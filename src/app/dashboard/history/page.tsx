@@ -101,6 +101,7 @@ export default async function HistoryPage() {
       performedByUserId: visits.performedByUserId,
       performedByName: visits.performedByName,
       isPerformedBySubstitute: visits.isPerformedBySubstitute,
+      isRetroactivePending: visits.isRetroactivePending,
       createdAt: visits.createdAt,
     })
     .from(visits)
@@ -136,7 +137,7 @@ export default async function HistoryPage() {
     visibleVisits = [];
   }
 
-  let finishedVisits = visibleVisits.filter((v) => v.status === "finished");
+  let finishedVisits = visibleVisits.filter((v) => v.status === "finished" && !v.isRetroactivePending);
   let archivedCount = 0;
   let daysUntilReset = 30;
 

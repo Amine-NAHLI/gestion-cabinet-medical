@@ -75,7 +75,6 @@ export default function PaymentButton({
 
   // États Impression
   const [isPrintingReceipt, setIsPrintingReceipt] = useState(false);
-  const [isPrintingPrescription, setIsPrintingPrescription] = useState(false);
 
   // États Rendez-vous
   const [currentRdv, setCurrentRdv] = useState<{
@@ -205,8 +204,8 @@ export default function PaymentButton({
             {new Date(currentRdv.date).toLocaleDateString("fr-FR", {
               day: "numeric",
               month: "short",
-            })}{" "}
-            à {currentRdv.time}
+            })}
+            {currentRdv.time ? ` à ${currentRdv.time}` : ""}
           </span>
         </span>
       ) : (
@@ -516,27 +515,6 @@ export default function PaymentButton({
           paymentMethod={paymentMethod}
           date={new Date()}
           visitId={visitId}
-          settings={settings}
-        />
-      )}
-
-      {/* Impression Invisible Ordonnance Médecin */}
-      {isPrintingPrescription && (
-        <PrescriptionPDF
-          patient={{
-            firstName: patient.firstName,
-            lastName: patient.lastName,
-            age: patient.age || 0,
-            phone: patient.phone,
-            mutuelle: patient.mutuelle,
-            cin: patient.cin,
-          }}
-          medicines={prescriptionMedicines}
-          biologicalTests={biologicalTests}
-          radiologicalTests={radiologicalTests}
-          diagnosis={diagnosis}
-          notes={notes}
-          date={new Date()}
           settings={settings}
         />
       )}

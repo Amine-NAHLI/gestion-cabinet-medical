@@ -12,6 +12,8 @@ interface InvestigationOrderPDFProps {
     name: string;
     category?: string;
     instructions?: string;
+    modality?: string;
+    indication?: string;
   }>;
   date: Date;
   clinicalRenseignements?: string;
@@ -78,7 +80,7 @@ export default function InvestigationOrderPDF({
 
   return (
     <div
-      className={`hidden print:block print:fixed print:inset-0 print:bg-white print:z-[99999] text-slate-900 w-full min-h-screen ${
+      className={`hidden print:block print:static print:bg-white print:z-[99999] text-slate-900 w-full min-h-screen ${
         isA5 ? "p-8 max-w-[148mm]" : "p-12 max-w-[210mm]"
       } mx-auto`}
       style={{
@@ -182,12 +184,19 @@ export default function InvestigationOrderPDF({
               {String(idx + 1).padStart(2, "0")}.
             </span>
             <div className="flex-1">
-              <h3 className="font-extrabold text-sm sm:text-base uppercase text-slate-950 tracking-tight">
-                {it.name}
-              </h3>
-              {it.instructions && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-extrabold text-sm sm:text-base uppercase text-slate-950 tracking-tight">
+                  {it.name}
+                </h3>
+                {it.modality && (
+                  <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border border-slate-300 text-slate-600">
+                    {it.modality}
+                  </span>
+                )}
+              </div>
+              {(it.instructions || it.indication) && (
                 <p className="text-xs mt-0.5 text-slate-700 italic border-l-2 border-slate-300 pl-2 py-0.5">
-                  Consigne : {it.instructions}
+                  {it.instructions ? `Consigne : ${it.instructions}` : `Indication : ${it.indication}`}
                 </p>
               )}
             </div>

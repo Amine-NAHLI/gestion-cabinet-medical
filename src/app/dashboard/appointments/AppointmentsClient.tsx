@@ -398,7 +398,7 @@ export default function AppointmentsClient({
                   </span>
                 </div>
 
-                <span className="text-xs text-slate-500 font-medium">
+                <span suppressHydrationWarning className="text-xs text-slate-500 font-medium">
                   {new Date().toLocaleDateString("fr-FR", {
                     weekday: "long",
                     day: "numeric",

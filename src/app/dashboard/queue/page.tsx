@@ -61,7 +61,7 @@ export default async function QueuePage() {
     .where(
       and(
         eq(visits.clinicId, clinicId),
-        inArray(visits.status, ["waiting", "calling", "ready"]),
+        inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
         lt(visits.createdAt, todayStart)
       )
     );

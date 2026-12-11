@@ -295,6 +295,7 @@ export default function HistoryClient({
         firstName: formData.get("firstName") as string,
         lastName: formData.get("lastName") as string,
         phone: formData.get("phone") as string,
+        birthDate: (formData.get("birthDate") as string) || null,
         age: parseInt(formData.get("age") as string) || editingPatient.age,
         mutuelle: (formData.get("mutuelle") as string) || null,
         cin: (formData.get("cin") as string) || null,
@@ -643,7 +644,7 @@ export default function HistoryClient({
             <span className="material-symbols-outlined text-[17px]">folder_shared</span>
             <span>Dossiers par Patient</span>
             <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
                 activeTab === "patients" ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700"
               }`}
             >
@@ -664,7 +665,7 @@ export default function HistoryClient({
               <span className="material-symbols-outlined text-[17px]">history</span>
               <span>Journal des Consultations</span>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
                   activeTab === "visits" ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700"
                 }`}
               >
@@ -796,7 +797,7 @@ export default function HistoryClient({
                     >
                       <span>{pathName}</span>
                       <span
-                        className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] ${
                           selectedPathology === pathName ? "bg-indigo-800 text-white" : "bg-white text-indigo-700"
                         }`}
                       >
@@ -1297,7 +1298,7 @@ export default function HistoryClient({
                               {item.amountToPay ? `${item.amountToPay} DH` : "0 DH"}
                             </span>
                             <span
-                              className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
                                 item.paymentStatus === "paid"
                                   ? "bg-emerald-50 text-emerald-800"
                                   : "bg-amber-50 text-amber-800"
@@ -1397,7 +1398,7 @@ export default function HistoryClient({
 
                     <div className="flex items-center gap-1.5">
                       <span
-                        className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
                           item.paymentStatus === "paid"
                             ? "bg-emerald-50 text-emerald-800"
                             : "bg-amber-50 text-amber-800"
@@ -1822,7 +1823,7 @@ export default function HistoryClient({
                                   >
                                     <div>
                                       <div className="flex items-center justify-between text-[10px] text-slate-400">
-                                        <span className="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 font-bold">
+                                        <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 font-bold">
                                           {DOCUMENT_TYPE_LABELS[doc.type] || doc.type}
                                         </span>
                                         <span>{new Date(doc.createdAt).toLocaleDateString("fr-FR")}</span>
@@ -2133,7 +2134,7 @@ export default function HistoryClient({
                       >
                         <div>
                           <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
-                            <span className="px-1.5 py-0.2 rounded bg-violet-100 text-violet-800 font-bold">
+                            <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 font-bold">
                               {DOCUMENT_TYPE_LABELS[doc.type] || doc.type}
                             </span>
                             <span>{new Date(doc.createdAt).toLocaleDateString("fr-FR")}</span>
@@ -2267,7 +2268,7 @@ export default function HistoryClient({
                       <span>• Consultation de base :</span>
                       <div className="flex items-center gap-1.5 font-semibold">
                         <span>{selectedVisitDossier.consultationFee || selectedVisitDossier.amountToPay || "0"} DH</span>
-                        <span className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
                           selectedVisitDossier.consultationIsRefundable !== false
                             ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
                             : "bg-slate-100 text-slate-600 border border-slate-200"
@@ -2284,7 +2285,7 @@ export default function HistoryClient({
                             <span className="truncate max-w-[200px]">+{act.name} :</span>
                             <div className="flex items-center gap-1.5 font-semibold">
                               <span>{act.fee} DH</span>
-                              <span className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
                                 act.isRefundable
                                   ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
                                   : "bg-slate-100 text-slate-600 border border-slate-200"
@@ -2328,7 +2329,7 @@ export default function HistoryClient({
       {/* 8. MODAL D'ÉDITION DE COORDONNÉES D'UN PATIENT */}
       {editingPatient && (
         <div className="fixed inset-0 z-60 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 overflow-hidden">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-slate-900 text-sm sm:text-base">
@@ -2348,7 +2349,7 @@ export default function HistoryClient({
               </button>
             </div>
 
-            <form onSubmit={handleUpdatePatientSubmit} className="p-4 sm:p-5 space-y-4 text-xs">
+            <form onSubmit={handleUpdatePatientSubmit} className="p-4 sm:p-5 space-y-4 text-xs overflow-y-auto">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-700 font-semibold mb-1">Nom de famille *</label>
@@ -2384,7 +2385,7 @@ export default function HistoryClient({
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-slate-700 font-semibold">Date de naissance</label>
                     {editAge && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
                         {editAge} ans
                       </span>
                     )}

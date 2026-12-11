@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { updateWaitingVisitDetails } from "@/actions/patients";
@@ -52,7 +52,6 @@ export default function EditWaitingVisitModal({
   const [isSaving, setIsSaving] = useState(false);
 
   const canShowVitals = permissions?.showVitals ?? true;
-  const canShowAntecedents = permissions?.showAntecedentsAllergies ?? true;
 
   const [activeSection, setActiveSection] = useState<"admin" | "vitals" | "docs">(
     canShowVitals ? "vitals" : "admin"
@@ -65,15 +64,6 @@ export default function EditWaitingVisitModal({
   const [city, setCity] = useState(data.patient.city || "");
   const [cin, setCin] = useState(data.patient.cin || "");
   const [mutuelle, setMutuelle] = useState(data.patient.mutuelle || "");
-  const [allergies, setAllergies] = useState(data.patient.allergies || "");
-  const [antecedents, setAntecedents] = useState(data.patient.antecedents || "");
-  const [hasCurrentMedication, setHasCurrentMedication] = useState<boolean>(
-    Boolean(data.patient.hasCurrentMedication)
-  );
-  const [currentMedications, setCurrentMedications] = useState(data.patient.currentMedications || "");
-  const [medicationPrescribedBy, setMedicationPrescribedBy] = useState(
-    data.patient.medicationPrescribedBy || ""
-  );
 
   // Form states - Vitals
   const [bloodPressure, setBloodPressure] = useState(data.bloodPressure || "");
@@ -86,6 +76,21 @@ export default function EditWaitingVisitModal({
   const [docList, setDocList] = useState<any[]>(
     Array.isArray(data.documents) ? data.documents : []
   );
+
+  useEffect(() => {
+    setPhone(data.patient.phone || "");
+    setBirthDate(data.patient.birthDate || "");
+    setAge(String(data.patient.age || ""));
+    setCity(data.patient.city || "");
+    setCin(data.patient.cin || "");
+    setMutuelle(data.patient.mutuelle || "");
+    setBloodPressure(data.bloodPressure || "");
+    setHeartRate(data.heartRate ? String(data.heartRate) : "");
+    setTemperature(data.temperature || "");
+    setWeight(data.weight || "");
+    setHeight(data.height || "");
+    setDocList(Array.isArray(data.documents) ? data.documents : []);
+  }, [data, isOpen]);
   const [newDocTitle, setNewDocTitle] = useState("");
   const [newDocType, setNewDocType] = useState("biologie");
   const [newDocNotes, setNewDocNotes] = useState("");
@@ -194,11 +199,6 @@ export default function EditWaitingVisitModal({
         city,
         cin,
         mutuelle,
-        allergies,
-        antecedents,
-        hasCurrentMedication,
-        currentMedications: hasCurrentMedication ? currentMedications : "",
-        medicationPrescribedBy: hasCurrentMedication ? medicationPrescribedBy : "",
         bloodPressure,
         heartRate: heartRate ? parseInt(heartRate, 10) : null,
         temperature,
@@ -598,78 +598,13 @@ export default function EditWaitingVisitModal({
                   </div>
                 )}
 
-                {/* SECTION 3: DOSSIER ET MEDICAMENTS */}
+                {/* SECTION 3: DOSSIER ADMINISTRATIF */}
                 {activeSection === "admin" && (
                   <div className="space-y-4">
-                    {/* Médicaments en cours */}
-                    {!canShowAntecedents ? (
-                      <div className="p-3.5 rounded-2xl bg-slate-100 border border-slate-200 text-xs text-slate-500 flex items-center gap-2.5">
-                        <span className="material-symbols-outlined text-[18px] text-slate-400">lock</span>
-                        <span>Antécédents & Traitements : Masqués selon les droits de confidentialité définis par le praticien.</span>
-                      </div>
-                    ) : (
-                      <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                            <span className="material-symbols-outlined text-amber-700 text-base">medication</span>
-                            <span>Le patient prend-il des médicaments actuellement ?</span>
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setHasCurrentMedication(false)}
-                              className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                                !hasCurrentMedication
-                                  ? "bg-white text-slate-800 shadow-xs border border-slate-300"
-                                  : "text-slate-500 hover:text-slate-800"
-                              }`}
-                            >
-                              Non
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setHasCurrentMedication(true)}
-                              className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                                hasCurrentMedication
-                                  ? "bg-amber-600 text-white shadow-xs"
-                                  : "text-slate-500 hover:text-slate-800"
-                              }`}
-                            >
-                              Oui
-                            </button>
-                          </div>
-                        </div>
-
-                        {hasCurrentMedication && (
-                          <div className="space-y-3 pt-2 border-t border-amber-200/70">
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                Médicaments pris actuellement *
-                              </label>
-                              <textarea
-                                rows={2}
-                                value={currentMedications}
-                                onChange={(e) => setCurrentMedications(e.target.value)}
-                                placeholder="Ex: Kardegic 75mg (1 cp/j), Glucophage 1000mg, Tahor..."
-                                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 focus:outline-none"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                Ces médicaments ont été prescrits par qui ? *
-                              </label>
-                              <input
-                                type="text"
-                                value={medicationPrescribedBy}
-                                onChange={(e) => setMedicationPrescribedBy(e.target.value)}
-                                placeholder="Ex: Dr. Alami (Cardiologue), Médecin traitant, Automédication..."
-                                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 focus:outline-none"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center gap-2">
+                      <span className="material-symbols-outlined text-[16px] text-slate-500">info</span>
+                      <span>Les antécédents, allergies et traitements en cours sont renseignés directement par le médecin pendant la consultation.</span>
+                    </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
@@ -737,32 +672,10 @@ export default function EditWaitingVisitModal({
                       </div>
                     </div>
 
-                    {canShowAntecedents && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">Allergies</label>
-                          <input
-                            type="text"
-                            value={allergies}
-                            onChange={(e) => setAllergies(e.target.value)}
-                            placeholder="Ex: Pénicilline, AINS..."
-                            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-bold text-slate-700 mb-1">Antécédents</label>
-                          <input
-                            type="text"
-                            value={antecedents}
-                            onChange={(e) => setAntecedents(e.target.value)}
-                            placeholder="Ex: HTA, Diabète..."
-                            className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium focus:bg-white focus:outline-none"
-                          />
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )}
+
+                {/* SECTION 4: PIÈCES JOINTES */}
               </div>
 
               {/* Footer */}

@@ -5,8 +5,8 @@ import { getClinicSettings } from "@/actions/settings";
 import { getUnreadChatCount } from "@/actions/community";
 import { getActiveConsultation } from "@/actions/consultation";
 import { db } from "@/db";
-import { users, clinics } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { users, clinics, visits } from "@/db/schema";
+import { eq, and, count } from "drizzle-orm";
 import DashboardShell from "@/components/DashboardShell";
 import SubstituteLockedView from "@/components/SubstituteLockedView";
 import { getTenantClinicId } from "@/lib/tenant";
@@ -109,8 +109,17 @@ export default async function DashboardLayout({
       />
     );
   }
-  const unreadChatCount = role === "doctor" ? await getUnreadChatCount() : 0;
-  const activeConsultation = role === "doctor" ? await getActiveConsultation() : null;
+  const [unreadChatCount, activeConsultation, retroactiveRows] = await Promise.all([
+    role === "doctor" ? getUnreadChatCount() : Promise.resolve(0),
+    role === "doctor" ? getActiveConsultation() : Promise.resolve(null),
+    db
+      .select({ total: count() })
+      .from(visits)
+      .where(and(eq(visits.clinicId, clinicId), eq(visits.isRetroactivePending, true))),
+  ]);
+  const retroactivePendingCount = Number(retroactiveRows[0]?.total || 0);
+  const retroactiveHandlerRole =
+    (settings as any)?.retroactiveHandlerRole === "assistant" ? "assistant" : "doctor";
 
   const todayStr = new Date().toLocaleDateString("fr-FR", {
     weekday: "long",
@@ -128,6 +137,8 @@ export default async function DashboardLayout({
       isCommunityMember={clinic?.isCommunityMember || false}
       unreadChatCount={unreadChatCount}
       activeConsultation={activeConsultation}
+      retroactivePendingCount={retroactivePendingCount}
+      retroactiveHandlerRole={retroactiveHandlerRole}
       todayStr={todayStr}
       plan={settings?.subscription?.plan || clinic?.plan || "pro"}
       secretaryPermissions={(settings as any)?.secretaryPermissions || null}

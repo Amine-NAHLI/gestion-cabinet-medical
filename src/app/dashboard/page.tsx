@@ -1,10 +1,9 @@
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/authOptions";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
 import { visits, patients, appointments, clinics } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
-import { getTenantClinicId } from "@/lib/tenant";
+import { canAccessArea, canConsult, getClinicActor, getSubstituteStatsScope } from "@/lib/clinicActor";
+import { getClinicSettings } from "@/actions/settings";
 import Link from "next/link";
 import AddPatientModal from "@/components/AddPatientModal";
 import AddAppointmentModal from "@/components/AddAppointmentModal";
@@ -15,13 +14,29 @@ import TransformAppointmentButton from "@/components/TransformAppointmentButton"
 export const dynamic = "force-dynamic";
 
 export default async function DashboardIndex() {
-  const session = await getServerSession(authOptions);
-  if (!session) {
+  const actor = await getClinicActor();
+  if (!actor) {
     redirect("/login");
   }
 
-  const role = (session?.user as any)?.role;
-  const clinicId = await getTenantClinicId();
+  const role = actor.role;
+  const clinicId = actor.clinicId;
+  const settings = await getClinicSettings();
+
+  const canSeeQueue =
+    (role !== "assistant" || (settings.secretaryPermissions?.canAccessQueue ?? true)) &&
+    (!actor.isSubstitute || canConsult(actor));
+  const canSeePayments =
+    role === "assistant" && (settings.secretaryPermissions?.canAccessPayments ?? true);
+  const canSeeAppointments =
+    (role !== "assistant" || (settings.secretaryPermissions?.canAccessAppointments ?? true)) &&
+    canAccessArea(actor, "canAccessAppointments");
+  const statsScope = actor.isSubstitute
+    ? getSubstituteStatsScope(actor)
+    : role === "assistant" && settings.secretaryPermissions?.canAccessStats === false
+    ? "none"
+    : "all";
+  const canSeeRevenue = statsScope !== "none" || canSeePayments;
 
   const [allVisits, allAppointments, clinicData] = await Promise.all([
     db
@@ -32,6 +47,8 @@ export default async function DashboardIndex() {
         paymentMethod: visits.paymentMethod,
         isAppointment: visits.isAppointment,
         createdAt: visits.createdAt,
+        paidAt: visits.paidAt,
+        performedByUserId: visits.performedByUserId,
         amountToPay: visits.amountToPay,
         patient: patients,
       })
@@ -65,47 +82,67 @@ export default async function DashboardIndex() {
   today.setHours(0, 0, 0, 0);
 
   const todayVisits = allVisits.filter((v) => v.createdAt >= today && v.status !== "cancelled");
-  const waitingVisits = todayVisits.filter((v) => v.status === "waiting").reverse();
-  const readyVisits = todayVisits.filter((v) => v.status === "ready");
+  const waitingVisits = canSeeQueue ? todayVisits.filter((v) => v.status === "waiting").reverse() : [];
+  const readyVisits = canSeeQueue ? todayVisits.filter((v) => v.status === "ready") : [];
   const finishedVisits = todayVisits.filter((v) => v.status === "finished");
-  const pendingPaymentsCount = finishedVisits.filter(
-    (v) => v.paymentStatus !== "paid" && parseFloat((v.amountToPay as string) || "0") > 0
-  ).length;
-  const readyPatient = readyVisits[0];
+  const pendingPaymentsCount = canSeePayments
+    ? finishedVisits.filter(
+        (v) => v.paymentStatus !== "paid" && parseFloat((v.amountToPay as string) || "0") > 0
+      ).length
+    : 0;
+  const readyPatient = canSeeQueue ? readyVisits[0] : undefined;
 
-  // Recettes effectivement perçues en caisse (uniquement les visites payées)
-  const collectedRevenueToday = todayVisits
-    .filter((v) => v.paymentStatus === "paid")
-    .reduce((acc, v) => acc + (v.amountToPay ? parseFloat(v.amountToPay as string) : 0), 0);
+  // Recettes effectivement perçues en caisse aujourd'hui (basé sur paidAt >= début de journée)
+  const collectedRevenueToday = canSeeRevenue
+    ? allVisits
+        .filter(
+          (v) =>
+            v.status !== "cancelled" &&
+            v.paymentStatus === "paid" &&
+            v.paidAt &&
+            new Date(v.paidAt) >= today &&
+            (statsScope !== "own" || v.performedByUserId === actor.id)
+        )
+        .reduce((acc, v) => acc + (v.amountToPay ? parseFloat(v.amountToPay as string) : 0), 0)
+    : 0;
 
   // Recettes en cours d'encaissement (consultations terminées avec montant fixé, que l'assistante doit encaisser)
-  const pendingRevenueToday = todayVisits
-    .filter((v) => v.status === "finished" && v.paymentStatus !== "paid")
-    .reduce((acc, v) => acc + (v.amountToPay ? parseFloat(v.amountToPay as string) : 0), 0);
+  const pendingRevenueToday = canSeeRevenue
+    ? todayVisits
+        .filter(
+          (v) =>
+            v.status === "finished" &&
+            v.paymentStatus !== "paid" &&
+            (statsScope !== "own" || v.performedByUserId === actor.id)
+        )
+        .reduce((acc, v) => acc + (v.amountToPay ? parseFloat(v.amountToPay as string) : 0), 0)
+    : 0;
 
   // Rendez-vous programmés pour aujourd'hui
-  const todayAppointments = allAppointments
-    .filter((a) => {
-      if (a.status === "cancelled") return false;
-      const d = new Date(a.date);
-      d.setHours(0, 0, 0, 0);
-      return d.getTime() === today.getTime();
-    })
-    .map((a) => {
-      // Si la consultation de ce patient a été clôturée aujourd'hui, refléter immédiatement le statut terminé
-      const isFinishedToday = finishedVisits.some((v) => v.patient.id === a.patientId);
-      if (isFinishedToday && a.status !== "cancelled") {
-        return { ...a, status: "completed" };
-      }
-      return a;
-    })
-    .sort((a, b) => {
-      // Trier : les rendez-vous restants en premier, les terminés en dernier, puis par heure
-      const orderA = a.status === "completed" ? 1 : 0;
-      const orderB = b.status === "completed" ? 1 : 0;
-      if (orderA !== orderB) return orderA - orderB;
-      return (a.time || "09:00").localeCompare(b.time || "09:00");
-    });
+  const todayAppointments = canSeeAppointments
+    ? allAppointments
+        .filter((a) => {
+          if (a.status === "cancelled") return false;
+          const d = new Date(a.date);
+          d.setHours(0, 0, 0, 0);
+          return d.getTime() === today.getTime();
+        })
+        .map((a) => {
+          // Si la consultation de ce patient a été clôturée aujourd'hui, refléter immédiatement le statut terminé
+          const isFinishedToday = finishedVisits.some((v) => v.patient.id === a.patientId);
+          if (isFinishedToday && a.status !== "cancelled") {
+            return { ...a, status: "completed" };
+          }
+          return a;
+        })
+        .sort((a, b) => {
+          // Trier : les rendez-vous restants en premier, les terminés en dernier, puis par heure
+          const orderA = a.status === "completed" ? 1 : 0;
+          const orderB = b.status === "completed" ? 1 : 0;
+          if (orderA !== orderB) return orderA - orderB;
+          return (a.time || "09:00").localeCompare(b.time || "09:00");
+        })
+    : [];
 
   const todayAppointmentsCount = todayAppointments.length;
   const remainingAppointmentsCount = todayAppointments.filter((a) => a.status !== "completed").length;
@@ -371,7 +408,7 @@ export default async function DashboardIndex() {
                           {v.patient.lastName} {v.patient.firstName}
                         </p>
                         {v.isAppointment && (
-                          <span className="px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold">
                             Sur RDV
                           </span>
                         )}
@@ -671,7 +708,7 @@ export default async function DashboardIndex() {
                             {v.patient.lastName} {v.patient.firstName}
                           </p>
                           {v.isAppointment && (
-                            <span className="px-1.5 py-0.2 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[9px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[9px] font-bold">
                               RDV
                             </span>
                           )}
@@ -695,7 +732,7 @@ export default async function DashboardIndex() {
                 <span className="material-symbols-outlined text-indigo-600 text-base">event_available</span>
                 <span>Rendez-vous du jour ({todayAppointments.length})</span>
                 {remainingAppointmentsCount === 0 && todayAppointments.length > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold">
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-bold">
                     Tous vus
                   </span>
                 )}

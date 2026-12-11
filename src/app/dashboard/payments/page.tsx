@@ -55,7 +55,8 @@ export default async function PaymentsPage() {
         and(
           eq(visits.clinicId, clinicId),
           eq(visits.status, "finished"),
-          eq(visits.paymentStatus, "pending")
+          eq(visits.paymentStatus, "pending"),
+          eq(visits.isRetroactivePending, false)
         )
       )
       .orderBy(asc(visits.createdAt)),

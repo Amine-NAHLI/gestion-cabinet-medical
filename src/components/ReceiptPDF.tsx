@@ -72,7 +72,7 @@ export default function ReceiptPDF({
   };
 
   return (
-    <div className="hidden print:block print:fixed print:inset-0 print:bg-white print:z-[99999] p-12 text-slate-900 w-full min-h-screen">
+    <div className="hidden print:block print:static print:bg-white print:z-[99999] p-12 text-slate-900 w-full min-h-screen">
       {/* Header */}
       <div className="flex justify-between items-start border-b-2 border-slate-900 pb-6 mb-8">
         <div>

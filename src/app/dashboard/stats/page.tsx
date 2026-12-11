@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { visits, patients, clinics } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, asc } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { getClinicActor, getSubstituteStatsScope } from "@/lib/clinicActor";
 import { getClinicSettings } from "@/actions/settings";
@@ -159,7 +159,8 @@ export default async function StatsPage() {
     })
     .from(visits)
     .innerJoin(patients, eq(visits.patientId, patients.id))
-    .where(whereConditions);
+    .where(whereConditions)
+    .orderBy(asc(visits.paidAt), asc(visits.createdAt));
 
   const clientVisits = allVisits.map((v) => {
     const totalNum = v.amountToPay ? parseFloat(v.amountToPay as string) : 0;
@@ -186,9 +187,9 @@ export default async function StatsPage() {
     };
   });
 
-  const subVisits = clientVisits.filter((v) => v.isPerformedBySubstitute);
+  const subVisits = clientVisits.filter((v) => v.isPerformedBySubstitute && v.paymentStatus === "paid");
   const subTotalRevenue = subVisits.reduce((acc, v) => acc + v.amountToPay, 0);
-  const titularVisits = clientVisits.filter((v) => !v.isPerformedBySubstitute);
+  const titularVisits = clientVisits.filter((v) => !v.isPerformedBySubstitute && v.paymentStatus === "paid");
   const titularTotalRevenue = titularVisits.reduce((acc, v) => acc + v.amountToPay, 0);
 
   const clinicInfo = {
