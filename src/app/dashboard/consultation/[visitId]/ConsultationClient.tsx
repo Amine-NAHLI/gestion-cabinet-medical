@@ -203,6 +203,12 @@ export default function ConsultationClient({
   }
 
   const [activeTab, setActiveTab] = useState<"dossier" | "ordonnance" | "cloture">(initialTab);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [activeTab]);
   const [historySearch, setHistorySearch] = useState("");
   const [expandedVisits, setExpandedVisits] = useState<Record<number, boolean>>(() => {
     const initial: Record<number, boolean> = {};
