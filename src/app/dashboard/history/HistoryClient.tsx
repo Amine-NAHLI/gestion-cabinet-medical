@@ -175,7 +175,7 @@ export default function HistoryClient({
   const canSeeAntecedents = !isAssistant || Boolean(secretaryPermissions?.showAntecedentsAllergies);
 
   // Navigation entre les deux perspectives : Par Patient vs Journal chronologique
-  const [activeTab, setActiveTab] = useState<"patients" | "visits">("patients");
+  const [activeTab, setActiveTab] = useState<"patients" | "visits">(isSubstitute ? "visits" : "patients");
 
   const [patientsList, setPatientsList] = useState(initialPatients);
   const [visitsList, setVisitsList] = useState(initialVisits);
@@ -633,26 +633,28 @@ export default function HistoryClient({
 
       {/* 3. SWITCHER DE PERSPECTIVE PRINCIPAL : PAR PATIENT / PAR CONSULTATION */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-1.5 bg-slate-100 rounded-2xl border border-slate-200">
-        <div className="grid grid-cols-2 gap-1.5 flex-1 max-w-lg">
-          <button
-            type="button"
-            onClick={() => setActiveTab("patients")}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-              activeTab === "patients"
-                ? "bg-white text-slate-900 shadow-2xs"
-                : "text-slate-600 hover:text-slate-900 hover:bg-white/50"
-            }`}
-          >
-            <span className="material-symbols-outlined text-[17px]">folder_shared</span>
-            <span>Dossiers par Patient</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                activeTab === "patients" ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700"
+        <div className={`grid ${!isSubstitute && canAssistantSeeHistory ? "grid-cols-2 max-w-lg" : "grid-cols-1 max-w-xs"} gap-1.5 flex-1`}>
+          {!isSubstitute && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("patients")}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
+                activeTab === "patients"
+                  ? "bg-white text-slate-900 shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-white/50"
               }`}
             >
-              {totalPatientsCount}
-            </span>
-          </button>
+              <span className="material-symbols-outlined text-[17px]">folder_shared</span>
+              <span>Dossiers par Patient</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                  activeTab === "patients" ? "bg-slate-900 text-white" : "bg-slate-200 text-slate-700"
+                }`}
+              >
+                {totalPatientsCount}
+              </span>
+            </button>
+          )}
 
           {canAssistantSeeHistory && (
             <button
@@ -1321,8 +1323,8 @@ export default function HistoryClient({
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold transition cursor-pointer"
                           >
-                            <span>Consulter</span>
-                            <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                            <span>Voir les détails</span>
+                            <span className="material-symbols-outlined text-[14px]">visibility</span>
                           </button>
                         </td>
                       </tr>
@@ -1869,18 +1871,6 @@ export default function HistoryClient({
                             </div>
                           )}
 
-                          {/* Footer de visite : Lien consultation */}
-                          {role === "doctor" && (
-                            <div className="p-2.5 bg-slate-50/60 flex items-center justify-end">
-                              <Link
-                                href={`/dashboard/consultation/${visit.id}`}
-                                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700 hover:text-slate-900"
-                              >
-                                <span>Ouvrir dans l'espace consultation</span>
-                                <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-                              </Link>
-                            </div>
-                          )}
                         </div>
                       );
                     })}
@@ -2310,7 +2300,7 @@ export default function HistoryClient({
             </div>
 
             {/* Footer Slide-over */}
-            <div className="p-4 border-t border-slate-200 bg-white flex items-center justify-between shrink-0">
+            <div className="p-4 border-t border-slate-200 bg-white flex items-center justify-end shrink-0">
               <button
                 type="button"
                 onClick={() => setSelectedVisitDossier(null)}
@@ -2318,16 +2308,6 @@ export default function HistoryClient({
               >
                 Fermer
               </button>
-
-              {role === "doctor" && (
-                <Link
-                  href={`/dashboard/consultation/${selectedVisitDossier.id}`}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition shadow-xs"
-                >
-                  <span className="material-symbols-outlined text-[15px]">edit_note</span>
-                  <span>Ouvrir dans l'espace consultation</span>
-                </Link>
-              )}
             </div>
           </div>
         </div>

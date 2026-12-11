@@ -8,6 +8,7 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
+import { emitClinicEvent } from "@/lib/realtimeBus";
 
 export async function processPayment(
   visitId: number,
@@ -57,6 +58,7 @@ export async function processPayment(
       .where(and(eq(visits.id, visitId), eq(visits.clinicId, clinicId), eq(visits.status, "finished"), eq(visits.paymentStatus, "pending")))
       .returning({ id: visits.id });
     if (!paid) return { success: false, error: "Encaissement déjà effectué ou consultation modifiée." };
+    emitClinicEvent(clinicId, "sync");
     
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/payments");

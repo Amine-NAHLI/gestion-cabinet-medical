@@ -218,11 +218,18 @@ export default function InternalChatDrawer({
     }
   }, [isOpen, onUnreadChange, playChime]);
 
-  // Polling temps réel (toutes les 2.5s quand ouvert, 5s quand fermé)
+  // Temps réel 0s via événement SSE + filet de sécurité toutes les 15s
   useEffect(() => {
     fetchChat();
-    const interval = setInterval(fetchChat, isOpen ? 2500 : 5000);
-    return () => clearInterval(interval);
+    const handleRealtime = () => {
+      fetchChat();
+    };
+    window.addEventListener("cabinet:realtime", handleRealtime);
+    const interval = setInterval(fetchChat, 15000);
+    return () => {
+      window.removeEventListener("cabinet:realtime", handleRealtime);
+      clearInterval(interval);
+    };
   }, [fetchChat, isOpen]);
 
   // Défilement automatique vers le bas

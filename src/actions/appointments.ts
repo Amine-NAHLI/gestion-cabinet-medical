@@ -9,6 +9,7 @@ import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
 import { parseLocalDateYmd } from "@/lib/dateUtils";
+import { emitClinicEvent } from "@/lib/realtimeBus";
 
 export async function createAppointment(
   patientId: number,
@@ -86,6 +87,7 @@ export async function createAppointment(
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/appointments");
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur de création de rendez-vous:", error);
@@ -278,6 +280,7 @@ export async function transformAppointmentToVisit(appointmentId: number, _patien
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/appointments");
     revalidatePath("/dashboard/queue");
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur de transformation RDV en visite:", error);

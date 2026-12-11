@@ -8,6 +8,7 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { getTenantClinicId } from "@/lib/tenant";
 import { canConsult, getClinicActor } from "@/lib/clinicActor";
+import { emitClinicEvent } from "@/lib/realtimeBus";
 
 async function requireDoctorConsultationAccess(visitId?: number) {
   const actor = await getClinicActor();
@@ -362,6 +363,7 @@ export async function finishConsultation(
     revalidatePath("/dashboard/payments");
     revalidatePath("/dashboard/retroactive");
     revalidatePath("/dashboard/stats");
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur clôture consultation:", error);
@@ -398,6 +400,7 @@ export async function markConsultationActive(
     if (!options?.skipRevalidate) {
       revalidatePath("/dashboard", "layout");
     }
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur activation consultation:", error);

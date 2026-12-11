@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
+import { signOut } from "next-auth/react";
 import { assistantAcknowledgeCall } from "@/actions/patients";
 
 interface ReadyVisit {
@@ -98,6 +99,8 @@ export default function RealtimeSync({ role }: { role: string }) {
   const [justSynced, setJustSynced] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [notification, setNotification] = useState<LiveNotification | null>(null);
+  const [sessionRevoked, setSessionRevoked] = useState(false);
+  const revokedHandledRef = useRef(false);
   const [activeCall, setActiveCall] = useState<CallingVisit | null>(null);
   const [isAcknowledging, setIsAcknowledging] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
@@ -182,9 +185,26 @@ export default function RealtimeSync({ role }: { role: string }) {
       });
 
       if (!res.ok) {
-        if (res.status !== 401) {
-          setIsOnline(false);
+        if (res.status === 401) {
+          if (!revokedHandledRef.current) {
+            revokedHandledRef.current = true;
+            setSessionRevoked(true);
+            try {
+              await signOut({ redirect: false });
+            } catch {
+              // ignore
+            }
+            setTimeout(() => {
+              if (typeof window !== "undefined" && window.location.hostname.endsWith("toncabinet.me")) {
+                window.location.href = "https://toncabinet.me/login";
+              } else {
+                window.location.href = "/login";
+              }
+            }, 2500);
+          }
+          return;
         }
+        setIsOnline(false);
         return;
       }
 
@@ -276,8 +296,23 @@ export default function RealtimeSync({ role }: { role: string }) {
     // Premier snapshot immédiat
     checkSync();
 
-    // Synchronisation automatique toutes les 3 secondes
-    const interval = setInterval(checkSync, 3000);
+    // Connexion temps réel SSE (0 seconde)
+    let eventSource: EventSource | null = null;
+    if (typeof window !== "undefined" && "EventSource" in window) {
+      eventSource = new EventSource("/api/sync/stream");
+      eventSource.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(ev.data || "{}");
+          window.dispatchEvent(new CustomEvent("cabinet:realtime", { detail: parsed }));
+        } catch {
+          // ignore
+        }
+        checkSync();
+      };
+    }
+
+    // Filet de sécurité léger toutes les 15 secondes
+    const interval = setInterval(checkSync, 15000);
 
     // Synchronisation instantanée dès retour sur l'onglet
     const handleVisibilityChange = () => {
@@ -293,6 +328,9 @@ export default function RealtimeSync({ role }: { role: string }) {
     window.addEventListener("focus", handleFocus);
 
     return () => {
+      if (eventSource) {
+        eventSource.close();
+      }
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleFocus);
@@ -489,6 +527,37 @@ export default function RealtimeSync({ role }: { role: string }) {
                 </motion.div>
               )}
             </AnimatePresence>
+
+            {sessionRevoked && (
+              <div className="fixed inset-0 z-[9999] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl border border-rose-200 shadow-2xl max-w-md w-full p-6 text-center space-y-4">
+                  <div className="mx-auto w-12 h-12 rounded-full bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[26px]">gpp_bad</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    <h3 className="text-base font-bold text-slate-900">
+                      Accès au cabinet clôturé
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Votre compte ou votre période de remplacement a été désactivé ou supprimé par le médecin titulaire. Vous allez être déconnecté automatiquement.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined" && window.location.hostname.endsWith("toncabinet.me")) {
+                        window.location.href = "https://toncabinet.me/login";
+                      } else {
+                        window.location.href = "/login";
+                      }
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    Retour à la connexion
+                  </button>
+                </div>
+              </div>
+            )}
           </>,
           document.body
         )}

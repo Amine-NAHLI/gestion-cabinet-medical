@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { clinicMessages, clinics, users } from "@/db/schema";
 import { eq, and, desc, ne } from "drizzle-orm";
 import { getClinicActor } from "@/lib/clinicActor";
+import { emitClinicEvent } from "@/lib/realtimeBus";
 
 const DEFAULT_DOCTOR_QUICK_MESSAGES = [
   "Faites entrer le patient suivant",
@@ -102,6 +103,8 @@ export async function sendInternalMessage(content: string) {
     })
     .returning();
 
+  emitClinicEvent(clinicId, "chat");
+
   return {
     success: true,
     message: {
@@ -136,6 +139,8 @@ export async function markInternalMessagesAsRead() {
       )
     );
 
+  emitClinicEvent(clinicId, "chat");
+
   return { success: true };
 }
 
@@ -145,6 +150,7 @@ export async function clearInternalMessages() {
 
   const clinicId = actor.clinicId;
   await db.delete(clinicMessages).where(eq(clinicMessages.clinicId, clinicId));
+  emitClinicEvent(clinicId, "chat");
 
   return { success: true };
 }

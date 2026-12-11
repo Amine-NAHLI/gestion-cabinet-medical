@@ -11,6 +11,7 @@ import { getClinicSettings } from "@/actions/settings";
 import { calculateAgeFromBirthDate } from "@/lib/ageUtils";
 import { canAccessArea, canConsult, canEditClinical, getClinicActor, getSubstituteHistoryScope } from "@/lib/clinicActor";
 import { getLocalDateIso } from "@/lib/dateUtils";
+import { emitClinicEvent } from "@/lib/realtimeBus";
 
 async function hasActiveVisitToday(clinicId: number, patientId: number): Promise<boolean> {
   const todayStart = new Date();
@@ -164,6 +165,7 @@ export async function addPatientAndVisit(formData: FormData) {
       revalidatePath("/dashboard", "layout");
       revalidatePath("/dashboard/queue");
       revalidatePath("/dashboard/patients");
+      emitClinicEvent(clinicId, "sync");
       if (isPastDate) {
         revalidatePath("/dashboard/history");
         revalidatePath("/dashboard/payments");
@@ -215,6 +217,7 @@ export async function addPatientAndVisit(formData: FormData) {
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
     revalidatePath("/dashboard/patients");
+    emitClinicEvent(clinicId, "sync");
     if (isPastDate) {
       revalidatePath("/dashboard/history");
       revalidatePath("/dashboard/payments");
@@ -286,6 +289,7 @@ export async function createVisitForExistingPatient(
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
+    emitClinicEvent(clinicId, "sync");
     if (isPastDate) {
       revalidatePath("/dashboard/history");
       revalidatePath("/dashboard/payments");
@@ -560,6 +564,7 @@ export async function doctorCallPatient(visitId: number) {
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur appel patient par le médecin:", error);
@@ -584,6 +589,7 @@ export async function assistantAcknowledgeCall(visitId: number) {
 
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur acquittement appel assistante:", error);
@@ -606,6 +612,7 @@ export async function sendPatientToDoctor(visitId: number) {
       
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur d'envoi au médecin:", error);
@@ -628,6 +635,7 @@ export async function cancelVisit(visitId: number) {
       
     revalidatePath("/dashboard", "layout");
     revalidatePath("/dashboard/queue");
+    emitClinicEvent(clinicId, "sync");
     return { success: true };
   } catch (error) {
     console.error("Erreur annulation visite:", error);

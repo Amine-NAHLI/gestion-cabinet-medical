@@ -296,7 +296,7 @@ export default async function HistoryPage() {
   return (
     <HistoryClient
       visits={formattedVisits}
-      patients={formattedPatients}
+      patients={isSubstitute ? [] : formattedPatients}
       role={role}
       isSubstitute={isSubstitute}
       secretaryPermissions={secPerms}

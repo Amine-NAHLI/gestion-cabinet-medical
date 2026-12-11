@@ -10,6 +10,7 @@ import { getTenantClinicId } from "@/lib/tenant";
 import bcrypt from "bcryptjs";
 import { getClinicActor } from "@/lib/clinicActor";
 import { getLocalDateIso } from "@/lib/dateUtils";
+import { emitClinicEvent } from "@/lib/realtimeBus";
 
 export type SubstituteScope = "none" | "own" | "all";
 
@@ -231,6 +232,7 @@ export async function saveSubstituteSettings(payload: {
     }
 
     revalidatePath("/dashboard/settings");
+    emitClinicEvent(actor.clinicId, "revoked");
     return { success: true };
   } catch (err) {
     console.error("Erreur sauvegarde remplaçant:", err);
@@ -338,6 +340,7 @@ export async function deleteSubstituteAccount() {
       .where(and(eq(users.clinicId, actor.clinicId), eq(users.isSubstitute, true)));
 
     revalidatePath("/dashboard/settings");
+    emitClinicEvent(actor.clinicId, "revoked");
     return { success: true };
   } catch (err) {
     console.error("Erreur suppression remplaçant:", err);
