@@ -14,6 +14,7 @@ import {
 } from "@/actions/settings";
 import {
   saveSubstituteSettings,
+  deleteSubstituteAccount,
   getSubstituteActivityReport,
   SubstituteConfigData,
   SubstitutePermissions,
@@ -157,6 +158,7 @@ export default function SettingsClient({
     }
   );
   const [isSavingSub, setIsSavingSub] = useState(false);
+  const [isDeletingSub, setIsDeletingSub] = useState(false);
   const [hasSavedSubstitute, setHasSavedSubstitute] = useState<boolean>(
     Boolean(initialSubstitute?.hasExistingAccount)
   );
@@ -204,6 +206,35 @@ export default function SettingsClient({
       }
     } finally {
       setIsSavingSub(false);
+    }
+  }
+
+  async function handleDeleteSubstitute() {
+    if (
+      !confirm(
+        "Supprimer ce compte remplaçant ? Il ne pourra plus se connecter, mais l'historique de ses consultations passées reste conservé. Vous pourrez ensuite enregistrer un nouveau remplaçant."
+      )
+    ) {
+      return;
+    }
+    setIsDeletingSub(true);
+    try {
+      const res = await deleteSubstituteAccount();
+      if (res.success) {
+        setHasSavedSubstitute(false);
+        setSubEnabled(false);
+        setSubName("");
+        setSubEmail("");
+        setSubPassword("");
+        setSubStartDate("");
+        setSubEndDate("");
+        setSubReport(null);
+        showToast("Compte remplaçant supprimé. Vous pouvez en créer un nouveau.");
+      } else {
+        showToast(res.error || "Erreur lors de la suppression.", "error");
+      }
+    } finally {
+      setIsDeletingSub(false);
     }
   }
 
@@ -2430,62 +2461,101 @@ export default function SettingsClient({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleSaveSubstitute}
-                disabled={isSavingSub}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50 shrink-0"
-              >
-                <span>{isSavingSub ? "Enregistrement..." : "Enregistrer les accès"}</span>
-                <span className="material-symbols-outlined text-[15px]">check</span>
-              </button>
+              {!hasSavedSubstitute && (
+                <button
+                  type="button"
+                  onClick={handleSaveSubstitute}
+                  disabled={isSavingSub}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50 shrink-0"
+                >
+                  <span>{isSavingSub ? "Enregistrement..." : "Enregistrer les accès"}</span>
+                  <span className="material-symbols-outlined text-[15px]">check</span>
+                </button>
+              )}
             </div>
 
-            {/* Carte récapitulative du remplaçant enregistré */}
+            {/* Carte récapitulative du remplaçant enregistré (bloque l'ajout d'un autre tant que non supprimé) */}
             {hasSavedSubstitute && subEmail && (
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center text-xs font-bold uppercase shrink-0">
-                    {(subName || subEmail).slice(0, 2)}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <p className="text-xs font-bold text-slate-900">
-                        {subName || "Médecin remplaçant"}
-                      </p>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          !subEnabled
-                            ? "bg-slate-200 text-slate-700"
-                            : subStartDate && new Date() < new Date(subStartDate + "T00:00:00")
-                            ? "bg-amber-100 text-amber-800"
-                            : subEndDate && new Date() > new Date(subEndDate + "T23:59:59")
-                            ? "bg-rose-100 text-rose-700"
-                            : "bg-emerald-100 text-emerald-800"
-                        }`}
-                      >
-                        {!subEnabled
-                          ? "Désactivé"
-                          : subStartDate && new Date() < new Date(subStartDate + "T00:00:00")
-                          ? `Programmé (verrouillé jusqu'au ${new Date(subStartDate).toLocaleDateString("fr-FR")})`
-                          : subEndDate && new Date() > new Date(subEndDate + "T23:59:59")
-                          ? "Expiré"
-                          : "Actif"}
-                      </span>
+              <div className="p-5 rounded-xl border border-slate-200 bg-slate-50/80 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center text-xs font-bold uppercase shrink-0">
+                      {(subName || subEmail).slice(0, 2)}
                     </div>
-                    <p className="text-[11px] text-slate-600 mt-0.5">
-                      {subEmail}
-                      {subStartDate && subEndDate
-                        ? ` • Du ${new Date(subStartDate).toLocaleDateString("fr-FR")} au ${new Date(subEndDate).toLocaleDateString("fr-FR")}`
-                        : ""}
-                    </p>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="text-sm font-bold text-slate-900">
+                          {subName || "Médecin remplaçant"}
+                        </p>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            !subEnabled
+                              ? "bg-slate-200 text-slate-700"
+                              : subStartDate && new Date() < new Date(subStartDate + "T00:00:00")
+                              ? "bg-amber-100 text-amber-800"
+                              : subEndDate && new Date() > new Date(subEndDate + "T23:59:59")
+                              ? "bg-rose-100 text-rose-700"
+                              : "bg-emerald-100 text-emerald-800"
+                          }`}
+                        >
+                          {!subEnabled
+                            ? "Désactivé"
+                            : subStartDate && new Date() < new Date(subStartDate + "T00:00:00")
+                            ? `Programmé (verrouillé jusqu'au ${new Date(subStartDate).toLocaleDateString("fr-FR")})`
+                            : subEndDate && new Date() > new Date(subEndDate + "T23:59:59")
+                            ? "Expiré"
+                            : "Actif"}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {subEmail}
+                        {subStartDate && subEndDate
+                          ? ` • Du ${new Date(subStartDate).toLocaleDateString("fr-FR")} au ${new Date(subEndDate).toLocaleDateString("fr-FR")}`
+                          : ""}
+                      </p>
+                    </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={handleDeleteSubstitute}
+                    disabled={isDeletingSub}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-xs font-bold transition cursor-pointer disabled:opacity-50 self-start sm:self-center shrink-0"
+                  >
+                    <span className="material-symbols-outlined text-[16px]">delete</span>
+                    <span>{isDeletingSub ? "Suppression..." : "Supprimer ce remplaçant"}</span>
+                  </button>
                 </div>
-                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg self-start sm:self-center">
-                  Enregistré
-                </span>
+
+                <div className="pt-3 border-t border-slate-200/80 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-semibold text-slate-500 mr-1">Accès configurés :</span>
+                  {subPerms.canConsult && (
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-medium">
+                      Salle d&apos;attente &amp; Consultations
+                    </span>
+                  )}
+                  {subPerms.canAccessAppointments && (
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-medium">
+                      Rendez-vous
+                    </span>
+                  )}
+                  {subPerms.canEditPatientClinical && (
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-medium">
+                      Terrain clinique
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-medium">
+                    Historique : {subPerms.historyScope === "all" ? "Tout" : subPerms.historyScope === "own" ? "Personnel" : "Masqué"}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-medium">
+                    Statistiques : {subPerms.statsScope === "all" ? "Tout" : subPerms.statsScope === "own" ? "Personnel" : "Masqué"}
+                  </span>
+                </div>
               </div>
             )}
+
+            {!hasSavedSubstitute && (
+              <>
 
             {/* Bouton / Case d'activation */}
             <label
@@ -2692,6 +2762,8 @@ export default function SettingsClient({
                 </div>
               </div>
             </div>
+              </>
+            )}
           </div>
 
           {/* Bilan d'activité du Médecin Remplaçant */}

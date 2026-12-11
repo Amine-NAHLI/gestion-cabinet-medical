@@ -546,15 +546,54 @@ export default function StatsCharts({
       doc.setTextColor(3, 105, 161);
       doc.text(`${formatPdfNumber(statsSummary.averageFee)} DH`, 18 + (colW + 4) * 2, kpiY + 11.5);
 
+      // 5 bis. Répartition claire Médecin Titulaire vs Médecin Remplaçant
+      if (statsSummary.substituteCount > 0) {
+        const splitY = kpiY + 19;
+        const halfW = (pageWidth - 28 - 4) / 2;
+
+        // Bloc Titulaire
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(203, 213, 225);
+        doc.roundedRect(14, splitY, halfW, 13, 1.5, 1.5, 'FD');
+        doc.setFontSize(6.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(51, 65, 85);
+        doc.text(`MÉDECIN TITULAIRE (${(clinicInfo?.doctorName || 'Titulaire').toUpperCase()})`, 17, splitY + 4.8);
+        doc.setFontSize(9);
+        doc.setTextColor(15, 23, 42);
+        doc.text(
+          `${statsSummary.titularCount} consultation(s)  •  ${formatPdfNumber(statsSummary.titularTotal)} DH`,
+          17,
+          splitY + 10.2
+        );
+
+        // Bloc Remplaçant
+        doc.setFillColor(245, 243, 255);
+        doc.setDrawColor(196, 181, 253);
+        doc.roundedRect(14 + halfW + 4, splitY, halfW, 13, 1.5, 1.5, 'FD');
+        doc.setFontSize(6.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(91, 33, 182);
+        doc.text("MÉDECIN REMPLAÇANT", 17 + halfW + 4, splitY + 4.8);
+        doc.setFontSize(9);
+        doc.setTextColor(76, 29, 149);
+        doc.text(
+          `${statsSummary.substituteCount} consultation(s)  •  ${formatPdfNumber(statsSummary.substituteTotal)} DH`,
+          17 + halfW + 4,
+          splitY + 10.2
+        );
+      }
+
       // 6. Tableau détaillé des prestations (avec actes complémentaires, remboursable et praticien)
       const tableData = filteredVisits.map((v, idx) => {
         const d = new Date(v.paidAt || v.createdAt);
         const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
         const timeStr = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
         const patientName = [v.patientLastName, v.patientFirstName].filter(Boolean).join(' ').toUpperCase() || `Patient #${v.id}`;
+        const controlTag = v.isControl ? " [Contrôle]" : "";
         const practitionerTag = v.isPerformedBySubstitute
           ? `\n[Remplaçant : ${v.performedByName || 'Dr. Remplaçant'}]`
-          : '';
+          : `\n[Titulaire : ${clinicInfo?.doctorName || 'Médecin'}]`;
         const acts = v.additionalActs || [];
         const actsText = acts.length > 0
           ? `\n+ ${acts.map(a => `${a.name} (${formatPdfNumber(a.fee)} DH - ${a.isRefundable ? 'Remb.' : 'NR'})`).join(', ')}`
@@ -565,7 +604,7 @@ export default function StatsCharts({
         const rembAmount = (v.consultationIsRefundable !== false ? consultFee : 0) + actsRef;
         const nonRembAmount = (v.consultationIsRefundable === false ? consultFee : 0) + actsNonRef;
         const consultTag = consultFee > 0 ? ` (${formatPdfNumber(consultFee)} DH - ${v.consultationIsRefundable !== false ? 'Remb.' : 'NR'})` : '';
-        const motiveStr = `${v.disease || "Consultation médicale standard"}${consultTag}${actsText}${practitionerTag}`;
+        const motiveStr = `${v.disease || (v.isControl ? "Visite de contrôle" : "Consultation médicale standard")}${controlTag}${consultTag}${actsText}${practitionerTag}`;
 
         const rembStr =
           rembAmount > 0 && nonRembAmount > 0
@@ -592,7 +631,7 @@ export default function StatsCharts({
       });
 
       autoTable(doc, {
-        startY: kpiY + 21,
+        startY: statsSummary.substituteCount > 0 ? kpiY + 35 : kpiY + 21,
         margin: { left: 14, right: 14 },
         head: [["N°", "Date & Heure", "Patient", "Motif, Actes & Praticien", "Mutuelle", "Règlement", "Montant"]],
         body: tableData.length > 0 ? tableData : [["—", "—", "Aucune consultation enregistrée sur la période", "—", "—", "—", "0.00 DH"]],

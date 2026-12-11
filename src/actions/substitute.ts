@@ -325,3 +325,22 @@ export async function getSubstituteActivityReport(): Promise<SubstituteActivityR
     return { totalConsultations: 0, totalBilled: 0, totalPaid: 0, totalPending: 0, items: [] };
   }
 }
+
+export async function deleteSubstituteAccount() {
+  const actor = await getClinicActor();
+  if (!actor || actor.role !== "doctor" || actor.isSubstitute) {
+    return { success: false, error: "Action réservée au médecin titulaire." };
+  }
+
+  try {
+    await db
+      .delete(users)
+      .where(and(eq(users.clinicId, actor.clinicId), eq(users.isSubstitute, true)));
+
+    revalidatePath("/dashboard/settings");
+    return { success: true };
+  } catch (err) {
+    console.error("Erreur suppression remplaçant:", err);
+    return { success: false, error: "Impossible de supprimer le compte remplaçant." };
+  }
+}
