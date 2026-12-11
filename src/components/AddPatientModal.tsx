@@ -52,7 +52,7 @@ export default function AddPatientModal() {
   if (weightNum > 0 && heightNum > 50) {
     const heightInMeters = heightNum > 3 ? heightNum / 100 : heightNum;
     const computed = weightNum / (heightInMeters * heightInMeters);
-    if (!isNaN(computed) && computed > 10 && computed < 80) {
+    if (!isNaN(computed) && isFinite(computed) && computed > 0) {
       bmi = computed.toFixed(1);
     }
   }
@@ -454,6 +454,12 @@ export default function AddPatientModal() {
                           placeholder="Taille (cm)"
                           className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
                         />
+                        {bmi && (
+                          <div className="col-span-2 sm:col-span-3 p-2 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-teal-900">IMC calculé : {bmi} kg/m²</span>
+                            <span className="text-teal-700 font-semibold">Transmis au médecin</span>
+                          </div>
+                        )}
                       </div>
                     )}
 
