@@ -4,10 +4,9 @@ import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { db } from "@/db";
 import { visits, patients } from "@/db/schema";
-import { eq, sql, asc, and, inArray, lt } from "drizzle-orm";
+import { eq, sql, asc, desc, and, inArray, lt } from "drizzle-orm";
 import { getTenantClinicId } from "@/lib/tenant";
 import AddPatientModal from "@/components/AddPatientModal";
-import ArchiveStaleVisitsButton from "@/components/ArchiveStaleVisitsButton";
 import SendToDoctorButton from "@/components/SendToDoctorButton";
 import CancelVisitButton from "@/components/CancelVisitButton";
 import PatientHistoryButton from "@/components/PatientHistoryButton";
@@ -56,16 +55,22 @@ export default async function QueuePage() {
   const readyList = visitArray.filter(v => v.status === 'ready');
 
   const staleVisits = await db
-    .select({ id: visits.id })
+    .select({
+      id: visits.id,
+      status: visits.status,
+      createdAt: visits.createdAt,
+      patient: patients,
+    })
     .from(visits)
+    .innerJoin(patients, eq(visits.patientId, patients.id))
     .where(
       and(
         eq(visits.clinicId, clinicId),
         inArray(visits.status, ["waiting", "calling", "ready", "consulting"]),
         lt(visits.createdAt, todayStart)
       )
-    );
-  const staleVisitsCount = staleVisits.length;
+    )
+    .orderBy(desc(visits.createdAt));
 
   // Détecter les patients ayant déjà un historique médical antérieur dans ce cabinet
   const patientIds = Array.from(new Set(visitArray.map(v => v.patient.id)));
@@ -96,15 +101,92 @@ export default async function QueuePage() {
       </div>
 
       <div className="space-y-6">
-        {staleVisitsCount > 0 && (
-          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs text-amber-900">
-              <span className="material-symbols-outlined text-amber-700 text-[18px]">schedule</span>
-              <span>
-                <strong>{staleVisitsCount} visite(s) non clôturée(s)</strong> des jours précédents sont restées en attente.
+        {staleVisits.length > 0 && (
+          <div className="rounded-2xl border border-amber-200/90 bg-amber-50/50 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="material-symbols-outlined text-amber-700 text-[20px]">history</span>
+                <h2 className="text-sm font-bold text-amber-950">
+                  Consultations et attentes restantes des jours précédents
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900 text-[11px] font-bold tabular-nums">
+                  {staleVisits.length}
+                </span>
+              </div>
+              <span className="text-[11px] text-amber-800">
+                {role === "doctor"
+                  ? "Reprenez la consultation ou annulez l'entrée."
+                  : "Visites non finalisées des journées précédentes."}
               </span>
             </div>
-            <ArchiveStaleVisitsButton count={staleVisitsCount} />
+
+            <div className="space-y-2">
+              {staleVisits.map((sv) => {
+                const isConsulting = sv.status === "consulting";
+                const isReady = sv.status === "ready";
+                const dateLabel = new Date(sv.createdAt).toLocaleDateString("fr-FR", {
+                  weekday: "short",
+                  day: "2-digit",
+                  month: "short",
+                });
+
+                return (
+                  <div
+                    key={sv.id}
+                    className="rounded-xl border border-amber-200/80 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">
+                          {sv.patient.lastName} {sv.patient.firstName}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                            isConsulting
+                              ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                              : isReady
+                              ? "bg-sky-50 text-sky-800 border-sky-200"
+                              : "bg-amber-50 text-amber-800 border-amber-200"
+                          }`}
+                        >
+                          {isConsulting
+                            ? "Consultation en cours"
+                            : isReady
+                            ? "Prêt chez le médecin"
+                            : "En salle d'attente"}
+                        </span>
+                        <span className="text-[11px] font-medium text-slate-500">
+                          {dateLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                        <span>{sv.patient.age} ans</span>
+                        <span>•</span>
+                        <span className="tabular-nums">Tél. {sv.patient.phone}</span>
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {role === "doctor" && (
+                        <Link
+                          href={`/dashboard/consultation/${sv.id}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">stethoscope</span>
+                          <span>Reprendre</span>
+                        </Link>
+                      )}
+                      {(role === "doctor" || !isConsulting) && (
+                        <CancelVisitButton
+                          visitId={sv.id}
+                          patientName={`${sv.patient.lastName} ${sv.patient.firstName}`}
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
