@@ -1,10 +1,8 @@
 import { db } from "@/db";
 import { visits, patients, clinics } from "@/db/schema";
 import { eq, and } from "drizzle-orm";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/authOptions";
 import { redirect } from "next/navigation";
-import { getTenantClinicId } from "@/lib/tenant";
+import { getClinicActor, getSubstituteStatsScope } from "@/lib/clinicActor";
 import { getClinicSettings } from "@/actions/settings";
 import { getPlatformSettings } from "@/actions/platform";
 import StatsCharts from "./StatsCharts";
@@ -13,20 +11,18 @@ import Link from "next/link";
 export const dynamic = "force-dynamic";
 
 export default async function StatsPage() {
-  const session = await getServerSession(authOptions);
-  const userSession = session?.user as {
-    role?: string;
-    isSubstitute?: boolean;
-    substitutePermissions?: { canViewStats?: boolean } | null;
-  } | undefined;
-  const isSubstitute = Boolean(userSession?.isSubstitute);
-  if (isSubstitute && !userSession?.substitutePermissions?.canViewStats) {
+  const actor = await getClinicActor();
+  if (!actor) redirect("/dashboard");
+
+  const isSubstitute = actor.isSubstitute;
+  const subStatsScope = getSubstituteStatsScope(actor);
+  if (isSubstitute && subStatsScope === "none") {
     redirect("/dashboard");
   }
 
-  const clinicId = await getTenantClinicId();
+  const clinicId = actor.clinicId;
   const settings = await getClinicSettings(clinicId);
-  if (userSession?.role === "assistant" && settings.secretaryPermissions?.canAccessStats === false) {
+  if (actor.role === "assistant" && settings.secretaryPermissions?.canAccessStats === false) {
     redirect("/dashboard");
   }
 
@@ -135,7 +131,12 @@ export default async function StatsPage() {
     );
   }
 
-  // PLAN PRO : Récupérer toutes les consultations terminées pour ce cabinet
+  // PLAN PRO : Récupérer les consultations terminées (filtrées si remplaçant limité à ses propres stats)
+  const whereConditions =
+    isSubstitute && subStatsScope === "own"
+      ? and(eq(visits.clinicId, clinicId), eq(visits.status, "finished"), eq(visits.performedByUserId, actor.id))
+      : and(eq(visits.clinicId, clinicId), eq(visits.status, "finished"));
+
   const allVisits = await db
     .select({
       id: visits.id,
@@ -158,7 +159,7 @@ export default async function StatsPage() {
     })
     .from(visits)
     .innerJoin(patients, eq(visits.patientId, patients.id))
-    .where(and(eq(visits.clinicId, clinicId), eq(visits.status, "finished")));
+    .where(whereConditions);
 
   const clientVisits = allVisits.map((v) => {
     const totalNum = v.amountToPay ? parseFloat(v.amountToPay as string) : 0;
@@ -205,11 +206,16 @@ export default async function StatsPage() {
   return (
     <div className="space-y-6 pb-8">
       <div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">Statistiques</h1>
           <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-xs font-bold border border-emerald-200">
             Formule Pro Active
           </span>
+          {isSubstitute && subStatsScope === "own" && (
+            <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-xs font-semibold border border-indigo-200">
+              Vos consultations uniquement
+            </span>
+          )}
         </div>
         <p className="text-slate-500 text-sm mt-0.5">
           Activité clinique, recettes et répartition des consultations.

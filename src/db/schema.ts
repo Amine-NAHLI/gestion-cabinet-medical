@@ -97,6 +97,8 @@ export const clinicSettings = pgTable("clinic_settings", {
   secretaryPermissions: json("secretary_permissions"), // Contrôle d'affichage et confidentialité pour l'assistante
   customPathologies: json("custom_pathologies"), // Pathologies personnalisées ajoutées par le médecin
   customAdditionalActs: json("custom_additional_acts"), // Actes complémentaires mémorisés pour ce cabinet uniquement
+  customCertificateTypes: json("custom_certificate_types"), // Types de certificats médicaux personnalisés
+  customReferralTypes: json("custom_referral_types"), // Types de demandes / orientations personnalisées
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
@@ -161,6 +163,8 @@ export const visits = pgTable("visits", {
   // Prescriptions paracliniques (Bilans biologiques & Examens radiologiques)
   biologicalTests: json("biological_tests"), // Array of { id, name, category, instructions }
   radiologicalTests: json("radiological_tests"), // Array of { id, name, modality, target, indication }
+  medicalCertificate: json("medical_certificate"), // { type, durationDays, startDate, endDate, body, updatedAt }
+  referralRequest: json("referral_request"), // { type, recipient, requestedExam, clinicalContext, urgency, updatedAt }
 
   // Financial Info & Ventilation multi-actes
   consultationFee: decimal("consultation_fee", { precision: 10, scale: 2 }),

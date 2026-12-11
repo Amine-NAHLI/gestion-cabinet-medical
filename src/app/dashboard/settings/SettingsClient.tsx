@@ -146,6 +146,9 @@ export default function SettingsClient({
   const [subPerms, setSubPerms] = useState<SubstitutePermissions>(
     initialSubstitute?.permissions || {
       canConsult: true,
+      canAccessAppointments: true,
+      historyScope: "all",
+      statsScope: "none",
       canViewHistory: true,
       canViewStats: false,
       canEditPatientClinical: true,
@@ -2390,51 +2393,108 @@ export default function SettingsClient({
                 </div>
               </div>
 
-              {/* Droits d'accès du remplaçant */}
-              <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                <h3 className="text-xs font-bold text-slate-900">
-                  Sections autorisées pour le médecin remplaçant
-                </h3>
-                {[
-                  {
-                    key: "canConsult" as const,
-                    title: "File d'attente et réalisation des consultations",
-                    desc: "Permet d'appeler les patients, rédiger ordonnances/bilans et clôturer les visites.",
-                  },
-                  {
-                    key: "canViewHistory" as const,
-                    title: "Historique complet des anciens dossiers du cabinet",
-                    desc: "Si décoché, le remplaçant ne voit que les consultations qu'il a lui-même réalisées.",
-                  },
-                  {
-                    key: "canViewStats" as const,
-                    title: "Statistiques et chiffres financiers du cabinet",
-                    desc: "Autorise l'accès aux graphiques de fréquentation et de recettes.",
-                  },
-                  {
-                    key: "canEditPatientClinical" as const,
-                    title: "Modification des antécédents, allergies et pathologies",
-                    desc: "Autorise la mise à jour du terrain clinique permanent des patients.",
-                  },
-                ].map((perm) => (
-                  <label
-                    key={perm.key}
-                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-slate-50 flex items-start gap-3 cursor-pointer select-none"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={subPerms[perm.key]}
-                      onChange={(e) =>
-                        setSubPerms({ ...subPerms, [perm.key]: e.target.checked })
-                      }
-                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
-                    />
-                    <div className="flex-1">
-                      <p className="text-xs font-bold text-slate-900">{perm.title}</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">{perm.desc}</p>
-                    </div>
-                  </label>
-                ))}
+              {/* Droits d'accès du remplaçant par page de navigation */}
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900">
+                    Sections autorisées dans le menu du médecin remplaçant
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Choisissez précisément les pages accessibles et la portée des données affichées.
+                  </p>
+                </div>
+
+                {/* 1. Interrupteurs simples (Salle d'attente / Rendez-vous / Terrain clinique) */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      key: "canConsult" as const,
+                      title: "Salle d'attente & Consultations",
+                      desc: "Appeler les patients, consulter et rédiger ordonnances.",
+                    },
+                    {
+                      key: "canAccessAppointments" as const,
+                      title: "Page Rendez-vous",
+                      desc: "Consulter le planning et gérer les rendez-vous.",
+                    },
+                    {
+                      key: "canEditPatientClinical" as const,
+                      title: "Terrain clinique patient",
+                      desc: "Modifier antécédents, allergies et pathologies.",
+                    },
+                  ].map((perm) => (
+                    <label
+                      key={perm.key}
+                      className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-slate-50 flex items-start gap-2.5 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(subPerms[perm.key])}
+                        onChange={(e) =>
+                          setSubPerms({ ...subPerms, [perm.key]: e.target.checked })
+                        }
+                        className="mt-0.5 w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-0 cursor-pointer"
+                      />
+                      <div className="flex-1">
+                        <p className="text-xs font-bold text-slate-900">{perm.title}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">{perm.desc}</p>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+
+                {/* 2. Portée Historique & Dossiers + Statistiques */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+                    <label className="block text-xs font-bold text-slate-900">
+                      Historique & Dossiers
+                    </label>
+                    <select
+                      value={subPerms.historyScope}
+                      onChange={(e) => {
+                        const val = e.target.value as "none" | "own" | "all";
+                        setSubPerms({
+                          ...subPerms,
+                          historyScope: val,
+                          canViewHistory: val === "all",
+                        });
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none"
+                    >
+                      <option value="all">Tous les dossiers du cabinet</option>
+                      <option value="own">Ses propres consultations uniquement</option>
+                      <option value="none">Masquer cette page</option>
+                    </select>
+                    <p className="text-[11px] text-slate-500">
+                      Contrôle les dossiers visibles dans l&apos;historique pendant le remplacement.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+                    <label className="block text-xs font-bold text-slate-900">
+                      Statistiques & Chiffres
+                    </label>
+                    <select
+                      value={subPerms.statsScope}
+                      onChange={(e) => {
+                        const val = e.target.value as "none" | "own" | "all";
+                        setSubPerms({
+                          ...subPerms,
+                          statsScope: val,
+                          canViewStats: val !== "none",
+                        });
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none"
+                    >
+                      <option value="none">Masquer cette page</option>
+                      <option value="own">Ses propres statistiques uniquement</option>
+                      <option value="all">Toutes les statistiques du cabinet</option>
+                    </select>
+                    <p className="text-[11px] text-slate-500">
+                      En mode personnel, le remplaçant ne voit que ses propres visites et recettes.
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

@@ -10,8 +10,13 @@ import { getTenantClinicId } from "@/lib/tenant";
 import bcrypt from "bcryptjs";
 import { getClinicActor } from "@/lib/clinicActor";
 
+export type SubstituteScope = "none" | "own" | "all";
+
 export interface SubstitutePermissions {
   canConsult: boolean;
+  canAccessAppointments: boolean;
+  historyScope: SubstituteScope;
+  statsScope: SubstituteScope;
   canViewHistory: boolean;
   canViewStats: boolean;
   canEditPatientClinical: boolean;
@@ -29,6 +34,9 @@ export interface SubstituteConfigData {
 
 const DEFAULT_SUB_PERMISSIONS: SubstitutePermissions = {
   canConsult: true,
+  canAccessAppointments: true,
+  historyScope: "all",
+  statsScope: "none",
   canViewHistory: true,
   canViewStats: false,
   canEditPatientClinical: true,
@@ -75,7 +83,19 @@ export async function getSubstituteSettings(): Promise<SubstituteConfigData> {
       return iso.split("T")[0];
     };
 
-    const perms = (sub.substitutePermissions as SubstitutePermissions | null) || DEFAULT_SUB_PERMISSIONS;
+    const perms = (sub.substitutePermissions as Partial<SubstitutePermissions> | null) || DEFAULT_SUB_PERMISSIONS;
+    const resolvedHistoryScope: SubstituteScope =
+      perms.historyScope === "none" || perms.historyScope === "own" || perms.historyScope === "all"
+        ? perms.historyScope
+        : perms.canViewHistory === false
+        ? "own"
+        : "all";
+    const resolvedStatsScope: SubstituteScope =
+      perms.statsScope === "none" || perms.statsScope === "own" || perms.statsScope === "all"
+        ? perms.statsScope
+        : perms.canViewStats
+        ? "own"
+        : "none";
 
     return {
       enabled: sub.status === "active",
@@ -85,8 +105,11 @@ export async function getSubstituteSettings(): Promise<SubstituteConfigData> {
       endDate: formatDateInput(sub.substituteEndDate),
       permissions: {
         canConsult: perms.canConsult ?? true,
-        canViewHistory: perms.canViewHistory ?? true,
-        canViewStats: perms.canViewStats ?? false,
+        canAccessAppointments: perms.canAccessAppointments ?? true,
+        historyScope: resolvedHistoryScope,
+        statsScope: resolvedStatsScope,
+        canViewHistory: resolvedHistoryScope === "all",
+        canViewStats: resolvedStatsScope !== "none",
         canEditPatientClinical: perms.canEditPatientClinical ?? true,
       },
       hasExistingAccount: true,

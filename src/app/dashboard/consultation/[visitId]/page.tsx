@@ -155,6 +155,8 @@ export default async function ConsultationPage({ params }: { params: Promise<{ v
     additionalActs: Array.isArray(visit.visits.additionalActs) ? visit.visits.additionalActs : [],
     biologicalTests: Array.isArray(visit.visits.biologicalTests) ? visit.visits.biologicalTests : [],
     radiologicalTests: Array.isArray(visit.visits.radiologicalTests) ? visit.visits.radiologicalTests : [],
+    medicalCertificate: (visit.visits as any).medicalCertificate ?? null,
+    referralRequest: (visit.visits as any).referralRequest ?? null,
     customData: Array.isArray(visit.visits.customData) ? visit.visits.customData : [],
     documents: Array.isArray(visit.visits.documents) ? visit.visits.documents : [],
   };

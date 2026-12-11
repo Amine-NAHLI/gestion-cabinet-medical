@@ -47,6 +47,9 @@ interface DashboardShellProps {
   isSubstitute?: boolean;
   substitutePermissions?: {
     canConsult?: boolean;
+    canAccessAppointments?: boolean;
+    historyScope?: "none" | "own" | "all";
+    statsScope?: "none" | "own" | "all";
     canViewHistory?: boolean;
     canViewStats?: boolean;
     canEditPatientClinical?: boolean;
@@ -235,10 +238,15 @@ export default function DashboardShell({
   };
 
   const isAssistant = role === "assistant";
-  const canAssistantSeeQueue = !isAssistant || (secretaryPermissions?.canAccessQueue ?? true);
+  const subCanConsult = !isSubstitute || (substitutePermissions?.canConsult ?? true);
+  const subCanAppointments = !isSubstitute || (substitutePermissions?.canAccessAppointments ?? true);
+  const subHistoryScope = substitutePermissions?.historyScope ?? (substitutePermissions?.canViewHistory === false ? "own" : "all");
+  const subStatsScope = substitutePermissions?.statsScope ?? (substitutePermissions?.canViewStats ? "own" : "none");
+
+  const canAssistantSeeQueue = (!isAssistant || (secretaryPermissions?.canAccessQueue ?? true)) && subCanConsult;
   const canAssistantSeePayments = isAssistant && (secretaryPermissions?.canAccessPayments ?? true);
-  const canAssistantSeeAppointments = !isAssistant || (secretaryPermissions?.canAccessAppointments ?? true);
-  const canAssistantSeeDirectory = !isAssistant || (secretaryPermissions?.canAccessDirectory ?? true);
+  const canAssistantSeeAppointments = (!isAssistant || (secretaryPermissions?.canAccessAppointments ?? true)) && subCanAppointments;
+  const canAssistantSeeDirectory = (!isAssistant || (secretaryPermissions?.canAccessDirectory ?? true)) && (!isSubstitute || subHistoryScope !== "none");
   const canAssistantSeeStats = !isAssistant || (secretaryPermissions?.canAccessStats ?? true);
   const canAssistantSeeSettings = !isAssistant || (secretaryPermissions?.canAccessSettings ?? true);
 
@@ -285,7 +293,7 @@ export default function DashboardShell({
   ];
 
   const canAssistantSeeHistory = secretaryPermissions?.showFullHistory ?? false;
-  const canSubstituteSeeStats = !isSubstitute || (substitutePermissions?.canViewStats ?? false);
+  const canSubstituteSeeStats = !isSubstitute || subStatsScope !== "none";
 
   const secondaryItems = [
     ...(canAssistantSeeDirectory

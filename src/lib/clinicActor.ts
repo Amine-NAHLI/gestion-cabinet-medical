@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/authOptions";
 import { eq } from "drizzle-orm";
 import { getServerSession } from "next-auth/next";
 
+export type SubstituteScope = "none" | "own" | "all";
+
 export type ClinicActor = {
   id: number;
   clinicId: number;
@@ -14,6 +16,9 @@ export type ClinicActor = {
   isSubstitute: boolean;
   substitutePermissions: {
     canConsult?: boolean;
+    canAccessAppointments?: boolean;
+    historyScope?: SubstituteScope;
+    statsScope?: SubstituteScope;
     canViewHistory?: boolean;
     canViewStats?: boolean;
     canEditPatientClinical?: boolean;
@@ -57,9 +62,23 @@ export async function getClinicActor(): Promise<ClinicActor | null> {
   };
 }
 
+export function getSubstituteHistoryScope(actor: ClinicActor | null): SubstituteScope {
+  if (!actor || !actor.isSubstitute) return "all";
+  const scope = actor.substitutePermissions?.historyScope;
+  if (scope === "none" || scope === "own" || scope === "all") return scope;
+  return actor.substitutePermissions?.canViewHistory === false ? "own" : "all";
+}
+
+export function getSubstituteStatsScope(actor: ClinicActor | null): SubstituteScope {
+  if (!actor || !actor.isSubstitute) return "all";
+  const scope = actor.substitutePermissions?.statsScope;
+  if (scope === "none" || scope === "own" || scope === "all") return scope;
+  return actor.substitutePermissions?.canViewStats ? "own" : "none";
+}
+
 export function canConsult(actor: ClinicActor | null): boolean {
   return Boolean(actor && actor.role === "doctor" &&
-    (!actor.isSubstitute || actor.substitutePermissions?.canConsult === true));
+    (!actor.isSubstitute || actor.substitutePermissions?.canConsult !== false));
 }
 
 export function canEditClinical(actor: ClinicActor | null): boolean {
@@ -71,7 +90,15 @@ export type AssistantArea = "canAccessQueue" | "canAccessPayments" | "canAccessA
 
 export async function canAccessArea(actor: ClinicActor | null, area: AssistantArea): Promise<boolean> {
   if (!actor) return false;
-  if (actor.role === "doctor") return !actor.isSubstitute || area !== "canAccessSettings";
+  if (actor.role === "doctor") {
+    if (!actor.isSubstitute) return true;
+    if (area === "canAccessSettings") return false;
+    if (area === "canAccessQueue") return actor.substitutePermissions?.canConsult !== false;
+    if (area === "canAccessAppointments") return actor.substitutePermissions?.canAccessAppointments !== false;
+    if (area === "canAccessDirectory") return getSubstituteHistoryScope(actor) !== "none";
+    if (area === "canAccessStats") return getSubstituteStatsScope(actor) !== "none";
+    return true;
+  }
   if (actor.role !== "assistant") return false;
   const [settings] = await db.select({ permissions: clinicSettings.secretaryPermissions })
     .from(clinicSettings).where(eq(clinicSettings.clinicId, actor.clinicId)).limit(1);

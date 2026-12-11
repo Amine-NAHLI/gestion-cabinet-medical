@@ -707,6 +707,51 @@ export async function saveClinicAdditionalActs(actsToMerge: CustomAdditionalActI
   }
 }
 
+export async function saveCustomDocumentType(
+  kind: "certificate" | "referral",
+  label: string
+) {
+  const actor = await getClinicActor();
+  if (!actor || actor.role !== "doctor") return { success: false, items: [] as string[] };
+  const clinicId = actor.clinicId;
+  const cleanLabel = label.trim();
+  if (!cleanLabel) return { success: false, items: [] as string[] };
+
+  try {
+    const [existing] = await db
+      .select({
+        id: clinicSettings.id,
+        customCertificateTypes: clinicSettings.customCertificateTypes,
+        customReferralTypes: clinicSettings.customReferralTypes,
+      })
+      .from(clinicSettings)
+      .where(eq(clinicSettings.clinicId, clinicId))
+      .limit(1);
+
+    if (!existing) return { success: false, items: [] as string[] };
+
+    const prevRaw =
+      kind === "certificate" ? existing.customCertificateTypes : existing.customReferralTypes;
+    const prev = Array.isArray(prevRaw) ? (prevRaw as string[]) : [];
+    const exists = prev.some((item) => item.toLowerCase() === cleanLabel.toLowerCase());
+    const merged = exists ? prev : [...prev, cleanLabel];
+
+    await db
+      .update(clinicSettings)
+      .set(
+        kind === "certificate"
+          ? { customCertificateTypes: merged, updatedAt: new Date() }
+          : { customReferralTypes: merged, updatedAt: new Date() }
+      )
+      .where(eq(clinicSettings.id, existing.id));
+
+    return { success: true, items: merged };
+  } catch (err) {
+    console.error("Erreur sauvegarde type de document personnalisé:", err);
+    return { success: false, items: [] as string[] };
+  }
+}
+
 export async function deleteClinicAdditionalAct(actName: string) {
   const actor = await getClinicActor();
   if (!actor || actor.role !== "doctor" || actor.isSubstitute) return { success: false };

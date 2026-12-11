@@ -437,11 +437,13 @@ export default function AppointmentsClient({
                         }`}
                       >
                         <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-                          {/* Heure du RDV */}
+                          {/* Date du RDV */}
                           <div className="w-13 h-13 rounded-xl bg-slate-900 text-white flex flex-col items-center justify-center shrink-0 shadow-2xs">
-                            <span className="text-[10px] text-slate-300 uppercase font-bold">Heure</span>
-                            <span className="text-sm font-bold font-mono tabular-nums leading-tight">
-                              {appt.time || "09:00"}
+                            <span className="text-[10px] text-slate-300 uppercase font-bold leading-none">
+                              {new Date(appt.date).toLocaleDateString("fr-FR", { month: "short" })}
+                            </span>
+                            <span className="text-base font-bold tabular-nums leading-tight">
+                              {new Date(appt.date).getDate()}
                             </span>
                           </div>
 
@@ -606,9 +608,6 @@ export default function AppointmentsClient({
                             <span className="text-base font-bold leading-tight tabular-nums">
                               {dayNumber}
                             </span>
-                            <span className="text-[10px] font-mono text-indigo-950 font-bold leading-none">
-                              {appt.time || "09:00"}
-                            </span>
                           </div>
 
                           <div className="hidden sm:flex w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs items-center justify-center shrink-0">
@@ -632,7 +631,7 @@ export default function AppointmentsClient({
 
                             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 mt-1">
                               <span className="font-semibold text-slate-700 capitalize">
-                                {fullDateStr} à {appt.time || "09:00"}
+                                {fullDateStr}
                               </span>
                               <span>•</span>
                               <span>{appt.patient.age} ans</span>
@@ -758,9 +757,6 @@ export default function AppointmentsClient({
                         </span>
                         <span className="text-sm font-bold tabular-nums">
                           {dayNumber}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-500">
-                          {appt.time || "09:00"}
                         </span>
                       </div>
 

@@ -256,13 +256,13 @@ export default async function DashboardIndex() {
                     }`}
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      {/* Badge Heure du RDV */}
-                      <span className={`px-2.5 py-1 rounded-lg text-xs font-black tabular-nums shrink-0 border ${
+                      {/* Badge Jour du RDV */}
+                      <span className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 border ${
                         isCompleted
                           ? "bg-slate-100 text-slate-500 border-slate-200 line-through"
-                          : "bg-indigo-100 text-indigo-950 border-indigo-200"
+                          : "bg-indigo-50 text-indigo-900 border-indigo-200"
                       }`}>
-                        {appt.time || "09:00"}
+                        Aujourd&apos;hui
                       </span>
 
                       <div className="min-w-0">
@@ -722,14 +722,14 @@ export default async function DashboardIndex() {
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className={`px-2 py-0.5 rounded font-bold text-[11px] tabular-nums shrink-0 ${
+                        <span className={`px-2 py-0.5 rounded font-semibold text-[11px] shrink-0 ${
                           isCompleted
                             ? "bg-slate-100 text-slate-500 line-through"
                             : isAdmitted
                             ? "bg-emerald-100 text-emerald-950"
-                            : "bg-indigo-100 text-indigo-950"
+                            : "bg-indigo-50 text-indigo-900"
                         }`}>
-                          {appt.time || "09:00"}
+                          {isCompleted ? "Terminé" : isAdmitted ? "En salle" : "Prévu"}
                         </span>
                         <div className="min-w-0">
                           <p className={`font-semibold truncate text-xs ${

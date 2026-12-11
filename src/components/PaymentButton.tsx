@@ -5,6 +5,11 @@ import { processPayment } from "@/actions/payment";
 import { createAppointment } from "@/actions/appointments";
 import ReceiptPDF from "@/components/ReceiptPDF";
 import PrescriptionPDF from "@/components/PrescriptionPDF";
+import {
+  openPrescriptionPdfForPrint,
+  openCertificatePdfForPrint,
+  openReferralPdfForPrint,
+} from "@/lib/prescriptionTemplateUtils";
 
 interface PaymentButtonProps {
   visitId: number;
@@ -17,6 +22,8 @@ interface PaymentButtonProps {
   additionalActs?: Array<{ name: string; fee: any; isRefundable?: boolean }>;
   biologicalTests?: Array<{ name: string; category?: string; instructions?: string }>;
   radiologicalTests?: Array<{ name: string; modality?: string; indication?: string }>;
+  medicalCertificate?: { type: string; durationDays?: number | null; startDate?: string | null; endDate?: string | null; body: string } | null;
+  referralRequest?: { type: string; recipient?: string | null; requestedExam: string; clinicalContext?: string | null; urgency?: "normal" | "urgent" } | null;
   diagnosis?: string | null;
   notes?: string | null;
   patient: {
@@ -43,6 +50,8 @@ export default function PaymentButton({
   additionalActs = [],
   biologicalTests = [],
   radiologicalTests = [],
+  medicalCertificate = null,
+  referralRequest = null,
   diagnosis = null,
   notes = null,
   patient,
@@ -76,7 +85,6 @@ export default function PaymentButton({
   } | null>(upcomingAppointment);
   const [isRdvModalOpen, setIsRdvModalOpen] = useState(false);
   const [rdvDate, setRdvDate] = useState("");
-  const [rdvTime, setRdvTime] = useState("10:00");
   const [rdvReason, setRdvReason] = useState("Consultation de contrôle");
   const [rdvPhone, setRdvPhone] = useState(patient.phone || "");
   const [isSubmittingRdv, setIsSubmittingRdv] = useState(false);
@@ -115,17 +123,24 @@ export default function PaymentButton({
     }, 120);
   }
 
-  // Impression de l'ordonnance rédigée par le médecin
+  // Impression de l'ordonnance rédigée par le médecin (PDF vectoriel vierge sans en-tête navigateur)
   function handlePrintPrescription() {
-    setIsPrintingPrescription(true);
-    const cleanup = () => {
-      setIsPrintingPrescription(false);
-      window.removeEventListener("afterprint", cleanup);
-    };
-    window.addEventListener("afterprint", cleanup);
-    setTimeout(() => {
-      window.print();
-    }, 120);
+    openPrescriptionPdfForPrint({
+      patient: {
+        firstName: patient.firstName,
+        lastName: patient.lastName,
+        age: patient.age || 0,
+        mutuelle: patient.mutuelle,
+        cin: patient.cin,
+      },
+      medicines: prescriptionMedicines,
+      biologicalTests,
+      radiologicalTests,
+      diagnosis,
+      notes,
+      date: new Date(),
+      settings,
+    });
   }
 
   // Raccourcis de date pour le rendez-vous
@@ -154,12 +169,12 @@ export default function PaymentButton({
 
     setIsSubmittingRdv(true);
     try {
-      const res = await createAppointment(patientId, rdvDate, rdvTime, rdvReason, rdvPhone || null);
+      const res = await createAppointment(patientId, rdvDate, "", rdvReason, rdvPhone || null);
       setIsSubmittingRdv(false);
       if (res.success) {
         setCurrentRdv({
           date: rdvDate,
-          time: rdvTime,
+          time: "",
           reason: rdvReason,
         });
         setIsRdvModalOpen(false);
@@ -211,7 +226,7 @@ export default function PaymentButton({
         </button>
       )}
 
-      {/* 2. BOUTON IMPRIMER L'ORDONNANCE */}
+      {/* 2. BOUTON IMPRIMER L'ORDONNANCE / CERTIFICAT / DEMANDE */}
       {hasPrescription || biologicalTests.length > 0 || radiologicalTests.length > 0 ? (
         <button
           type="button"
@@ -228,6 +243,54 @@ export default function PaymentButton({
         <span className="text-[11px] text-slate-400 font-medium px-2 py-1">
           Sans ordonnance
         </span>
+      )}
+
+      {medicalCertificate && (
+        <button
+          type="button"
+          onClick={() =>
+            openCertificatePdfForPrint({
+              patient: {
+                firstName: patient.firstName,
+                lastName: patient.lastName,
+                age: patient.age || 0,
+                cin: patient.cin,
+              },
+              certificate: medicalCertificate,
+              date: new Date(),
+              settings,
+            })
+          }
+          className="px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
+          title="Imprimer le certificat médical"
+        >
+          <span className="material-symbols-outlined text-[16px] text-teal-700">verified</span>
+          <span>Certificat</span>
+        </button>
+      )}
+
+      {referralRequest && (
+        <button
+          type="button"
+          onClick={() =>
+            openReferralPdfForPrint({
+              patient: {
+                firstName: patient.firstName,
+                lastName: patient.lastName,
+                age: patient.age || 0,
+                cin: patient.cin,
+              },
+              referral: referralRequest,
+              date: new Date(),
+              settings,
+            })
+          }
+          className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
+          title="Imprimer la demande / lettre confrère"
+        >
+          <span className="material-symbols-outlined text-[16px] text-indigo-700">forward_to_inbox</span>
+          <span>Demande Confrère</span>
+        </button>
       )}
 
       {/* 3. ENCAISSEMENT OU VALIDATION SANS FRAIS */}
@@ -374,40 +437,18 @@ export default function PaymentButton({
                 </div>
               </div>
 
-              {/* Sélection Date & Heure */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Date du RDV *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={rdvDate}
-                    onChange={(e) => setRdvDate(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Heure *
-                  </label>
-                  <select
-                    value={rdvTime}
-                    onChange={(e) => setRdvTime(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900 bg-white"
-                  >
-                    {[
-                      "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "12:00",
-                      "14:00", "14:30", "15:00", "15:30", "16:00", "16:30", "17:00", "17:30", "18:00"
-                    ].map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {/* Sélection Date */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Date du RDV *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={rdvDate}
+                  onChange={(e) => setRdvDate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+                />
               </div>
 
               {/* Téléphone requis si manquant sur la fiche patient */}

@@ -1,4 +1,4 @@
-import { getServerSession } from "next-auth/next";
+import { getSubstituteHistoryScope } from "@/lib/clinicActor";
 import { authOptions } from "@/lib/authOptions";
 import { db } from "@/db";
 import { visits, patients, clinics, prescriptions } from "@/db/schema";
@@ -16,17 +16,14 @@ export default async function HistoryPage() {
   if (!actor || !await canAccessArea(actor, "canAccessDirectory")) {
     return <div className="p-8">Accès à l'historique non autorisé.</div>;
   }
-  const session = await getServerSession(authOptions);
-  const user = session?.user as {
-    id?: string;
-    role?: string;
-    isSubstitute?: boolean;
-    substitutePermissions?: { canViewHistory?: boolean; canEditPatientClinical?: boolean } | null;
-  } | undefined;
   const role = actor.role;
   const currentUserId = actor.id;
   const isSubstitute = actor.isSubstitute;
   const subPerms = actor.substitutePermissions;
+  const subHistoryScope = getSubstituteHistoryScope(actor);
+  if (isSubstitute && subHistoryScope === "none") {
+    return <div className="p-8 text-sm text-slate-600">L&apos;accès à l&apos;historique n&apos;est pas activé pour ce remplacement.</div>;
+  }
   const clinicId = actor.clinicId;
 
   const [platform, clinicSettings] = await Promise.all([
@@ -130,9 +127,9 @@ export default async function HistoryPage() {
     patientMap.set(p.id, p);
   }
 
-  // Filtrage standard si applicable + restriction remplaçant si historique global désactivé
+  // Filtrage standard si applicable + restriction remplaçant si historique limité à ses consultations
   let visibleVisits = allVisits;
-  if (isSubstitute && subPerms?.canViewHistory !== true) {
+  if (isSubstitute && subHistoryScope !== "all") {
     visibleVisits = allVisits.filter((v) => v.performedByUserId === currentUserId);
   }
   if (!canAssistantSeeHistory) {
@@ -231,7 +228,7 @@ export default async function HistoryPage() {
   });
 
   // Regrouper l'historique complet longitudinal par patient
-  const visiblePatientIds = isSubstitute && subPerms?.canViewHistory !== true
+  const visiblePatientIds = isSubstitute && subHistoryScope !== "all"
     ? new Set(visibleVisits.map((visit) => visit.patientId)) : null;
   const formattedPatients = allPatients.filter((p) => !visiblePatientIds || visiblePatientIds.has(p.id)).map((p) => {
     const patientVisits = visibleVisits

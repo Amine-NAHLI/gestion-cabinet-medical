@@ -42,6 +42,8 @@ export default async function PaymentsPage() {
         additionalActs: visits.additionalActs,
         biologicalTests: visits.biologicalTests,
         radiologicalTests: visits.radiologicalTests,
+        medicalCertificate: visits.medicalCertificate,
+        referralRequest: visits.referralRequest,
         diagnosis: visits.diagnosis,
         notes: visits.notes,
         patient: patients,
@@ -68,6 +70,8 @@ export default async function PaymentsPage() {
         additionalActs: visits.additionalActs,
         biologicalTests: visits.biologicalTests,
         radiologicalTests: visits.radiologicalTests,
+        medicalCertificate: visits.medicalCertificate,
+        referralRequest: visits.referralRequest,
         diagnosis: visits.diagnosis,
         notes: visits.notes,
         patient: patients,
@@ -247,6 +251,8 @@ export default async function PaymentsPage() {
                         additionalActs={Array.isArray(visit.additionalActs) ? (visit.additionalActs as any[]) : []}
                         biologicalTests={Array.isArray(visit.biologicalTests) ? (visit.biologicalTests as any[]) : []}
                         radiologicalTests={Array.isArray(visit.radiologicalTests) ? (visit.radiologicalTests as any[]) : []}
+                        medicalCertificate={(visit as any).medicalCertificate ?? null}
+                        referralRequest={(visit as any).referralRequest ?? null}
                         diagnosis={visit.diagnosis}
                         notes={visit.notes}
                         patient={visit.patient}
@@ -307,6 +313,8 @@ export default async function PaymentsPage() {
                       additionalActs={Array.isArray(visit.additionalActs) ? (visit.additionalActs as any[]) : []}
                       biologicalTests={Array.isArray(visit.biologicalTests) ? (visit.biologicalTests as any[]) : []}
                       radiologicalTests={Array.isArray(visit.radiologicalTests) ? (visit.radiologicalTests as any[]) : []}
+                      medicalCertificate={(visit as any).medicalCertificate ?? null}
+                      referralRequest={(visit as any).referralRequest ?? null}
                       diagnosis={visit.diagnosis}
                       notes={visit.notes}
                       patient={visit.patient}

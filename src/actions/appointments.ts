@@ -12,7 +12,7 @@ import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
 export async function createAppointment(
   patientId: number,
   dateStr: string,
-  timeStr: string = "09:00",
+  timeStr: string = "",
   reason: string = "Consultation générale",
   phoneOverride?: string | null
 ) {
@@ -45,11 +45,31 @@ export async function createAppointment(
       return { success: false, error: "Date de rendez-vous invalide." };
     }
 
+    const existingSameDay = await db
+      .select({ id: appointments.id })
+      .from(appointments)
+      .where(
+        and(
+          eq(appointments.clinicId, clinicId),
+          eq(appointments.patientId, patientId),
+          eq(appointments.status, "scheduled"),
+          sql`DATE(${appointments.date}) = DATE(${targetDate})`
+        )
+      )
+      .limit(1);
+
+    if (existingSameDay.length > 0) {
+      return {
+        success: false,
+        error: "Ce patient possède déjà un rendez-vous programmé pour cette date.",
+      };
+    }
+
     const create = db.insert(appointments).values({
       clinicId,
       patientId,
       date: targetDate,
-      time: timeStr,
+      time: timeStr || "",
       reason: reason || "Consultation générale",
       status: "scheduled",
     });
@@ -108,7 +128,7 @@ export async function createNewPatientAndAppointment(formData: FormData) {
   const mutuelle = (formData.get("mutuelle") as string || "").trim() || null;
   const cin = (formData.get("cin") as string || "").trim() || null;
   const dateStr = formData.get("date") as string;
-  const timeStr = (formData.get("time") as string || "09:30").trim();
+  const timeStr = (formData.get("time") as string || "").trim();
   const reason = (formData.get("reason") as string || "Consultation générale").trim();
   const appointmentDate = new Date(dateStr);
   if (isNaN(appointmentDate.getTime()) || !firstName || !lastName) {
@@ -159,6 +179,26 @@ export async function createNewPatientAndAppointment(formData: FormData) {
         SELECT ${clinicId}, id, ${appointmentDate}, ${timeStr}, ${reason}, 'scheduled' FROM created
       `);
     } else {
+      const existingSameDay = await db
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.clinicId, clinicId),
+            eq(appointments.patientId, targetPatientId),
+            eq(appointments.status, "scheduled"),
+            sql`DATE(${appointments.date}) = DATE(${appointmentDate})`
+          )
+        )
+        .limit(1);
+
+      if (existingSameDay.length > 0) {
+        return {
+          success: false,
+          error: "Ce patient possède déjà un rendez-vous programmé pour cette date.",
+        };
+      }
+
       await db.insert(appointments).values({
         clinicId, patientId: targetPatientId, date: appointmentDate,
         time: timeStr, reason, status: "scheduled",

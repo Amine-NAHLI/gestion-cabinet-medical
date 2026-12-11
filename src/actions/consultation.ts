@@ -78,6 +78,69 @@ export async function updateMedicalNotes(visitId: number, formData: FormData) {
   }
 }
 
+export interface MedicalCertificateData {
+  type: string;
+  durationDays?: number | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  body: string;
+  updatedAt?: string;
+}
+
+export interface ReferralRequestData {
+  type: string;
+  recipient?: string | null;
+  requestedExam: string;
+  clinicalContext?: string | null;
+  urgency?: "normal" | "urgent";
+  updatedAt?: string;
+}
+
+export async function saveMedicalDocuments(
+  visitId: number,
+  payload: {
+    medicalCertificate?: MedicalCertificateData | null;
+    referralRequest?: ReferralRequestData | null;
+  }
+) {
+  const auth = await requireDoctorConsultationAccess();
+  if (!auth.ok) return { success: false, error: auth.error };
+  const clinicId = auth.actor.clinicId;
+
+  try {
+    const updateSet: Record<string, unknown> = {};
+    if (payload.medicalCertificate !== undefined) {
+      updateSet.medicalCertificate = payload.medicalCertificate;
+    }
+    if (payload.referralRequest !== undefined) {
+      updateSet.referralRequest = payload.referralRequest;
+    }
+    if (Object.keys(updateSet).length === 0) return { success: true };
+
+    const [updated] = await db
+      .update(visits)
+      .set(updateSet)
+      .where(
+        and(
+          eq(visits.id, visitId),
+          eq(visits.clinicId, clinicId),
+          inArray(visits.status, ["waiting", "calling", "ready", "consulting"])
+        )
+      )
+      .returning({ id: visits.id });
+
+    if (!updated) {
+      return { success: false, error: "Cette consultation est déjà clôturée ou annulée." };
+    }
+
+    revalidatePath(`/dashboard/consultation/${visitId}`);
+    return { success: true };
+  } catch (error) {
+    console.error("Erreur sauvegarde documents médicaux:", error);
+    return { success: false, error: "Impossible d'enregistrer le document médical." };
+  }
+}
+
 export async function savePrescription(
   visitId: number,
   medicines: { name: string; instructions: string }[]

@@ -1,14 +1,17 @@
 "use client";
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import Link from "next/link";
 import {
   updateMedicalNotes,
   savePrescription,
+  saveMedicalDocuments,
   finishConsultation,
   addVisitDocument,
   deleteVisitDocument,
   ClinicalDocument,
+  MedicalCertificateData,
+  ReferralRequestData,
 } from "@/actions/consultation";
 import { createAppointment } from "@/actions/appointments";
 import MedicalAutocomplete from "@/components/MedicalAutocomplete";
@@ -16,6 +19,7 @@ import PrescriptionPDF from "@/components/PrescriptionPDF";
 import ReceiptPDF from "@/components/ReceiptPDF";
 import ClinicalInvestigationsPrescription from "@/components/ClinicalInvestigationsPrescription";
 import InvestigationOrderPDF from "@/components/InvestigationOrderPDF";
+import ConsultationExtraDocs from "@/components/ConsultationExtraDocs";
 import {
   PrescriptionTemplateItem,
   createPrescriptionTemplate,
@@ -38,7 +42,10 @@ import {
   CustomFieldValue,
   normalizeConsultationFields,
 } from "@/lib/consultationConfig";
-import { downloadFilledPrescriptionPdf } from "@/lib/prescriptionTemplateUtils";
+import {
+  downloadFilledPrescriptionPdf,
+  openPrescriptionPdfForPrint,
+} from "@/lib/prescriptionTemplateUtils";
 import { motion, AnimatePresence } from "framer-motion";
 import { useRouter } from "next/navigation";
 
@@ -336,6 +343,17 @@ export default function ConsultationClient({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isFinishing, setIsFinishing] = useState(false);
   const [isSavingDossier, setIsSavingDossier] = useState(false);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const hasMountedDossier = useRef(false);
+  const hasMountedMeds = useRef(false);
+  const hasMountedExtraDocs = useRef(false);
+  const [ordonnanceSubTab, setOrdonnanceSubTab] = useState<"medicines" | "certificate" | "referral">("medicines");
+  const [medicalCertificate, setMedicalCertificate] = useState<MedicalCertificateData | null>(
+    (initialData.medicalCertificate as MedicalCertificateData | null) ?? null
+  );
+  const [referralRequest, setReferralRequest] = useState<ReferralRequestData | null>(
+    (initialData.referralRequest as ReferralRequestData | null) ?? null
+  );
   const [printDoc, setPrintDoc] = useState<"prescription" | "receipt" | "bio_order" | "radio_order" | null>(null);
 
   function triggerPrint(
@@ -362,6 +380,64 @@ export default function ConsultationClient({
   function setFieldValue(fieldId: string, value: string) {
     setFieldValues((prev) => ({ ...prev, [fieldId]: value }));
   }
+
+  useEffect(() => {
+    if (!hasMountedDossier.current) {
+      hasMountedDossier.current = true;
+      return;
+    }
+    setAutoSaveStatus("saving");
+    const timer = setTimeout(async () => {
+      try {
+        await saveDossierSilently();
+        setAutoSaveStatus("saved");
+      } catch {
+        setAutoSaveStatus("idle");
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fieldValues]);
+
+  useEffect(() => {
+    if (!hasMountedMeds.current) {
+      hasMountedMeds.current = true;
+      return;
+    }
+    setAutoSaveStatus("saving");
+    const timer = setTimeout(async () => {
+      try {
+        const validMeds = medicines.filter((m) => m.name.trim().length > 0);
+        const res = await savePrescription(visitId, validMeds);
+        setAutoSaveStatus(res.success ? "saved" : "idle");
+      } catch {
+        setAutoSaveStatus("idle");
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [medicines]);
+
+  useEffect(() => {
+    if (!hasMountedExtraDocs.current) {
+      hasMountedExtraDocs.current = true;
+      return;
+    }
+    setAutoSaveStatus("saving");
+    const timer = setTimeout(async () => {
+      try {
+        const res = await saveMedicalDocuments(visitId, {
+          medicalCertificate,
+          referralRequest,
+        });
+        setAutoSaveStatus(res.success ? "saved" : "idle");
+      } catch {
+        setAutoSaveStatus("idle");
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [medicalCertificate, referralRequest]);
 
   function toggleVisitExpand(id: number) {
     setExpandedVisits((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -497,17 +573,33 @@ export default function ConsultationClient({
       biologicalTests.length > 0 ||
       radiologicalTests.length > 0;
 
-    if (validMeds.length > 0 || (mode === "print" && hasOtherPrintContent)) {
+    const vitalsSummary = [
+      fieldValues.bloodPressure ? `TA: ${fieldValues.bloodPressure}` : null,
+      fieldValues.heartRate ? `FC: ${fieldValues.heartRate} bpm` : null,
+      fieldValues.temperature ? `T°: ${fieldValues.temperature}°C` : null,
+      fieldValues.weight ? `Poids: ${fieldValues.weight} kg` : null,
+      fieldValues.height ? `Taille: ${fieldValues.height} cm` : null,
+    ].filter(Boolean).join(" • ") || null;
+
+    if (validMeds.length > 0 || (mode === "print" && hasOtherPrintContent) || (mode === "pdf" && hasOtherPrintContent)) {
+      const pdfPayload = {
+        patient,
+        medicines: validMeds,
+        biologicalTests,
+        radiologicalTests,
+        diagnosis: fieldValues.diagnosis || null,
+        symptoms: fieldValues.disease || null,
+        vitalsSummary,
+        notes: fieldValues.notes || null,
+        date: new Date(),
+        settings,
+      };
       if (mode === "print") {
-        showToast("Préparation de l'impression...");
-        triggerPrint("prescription", () => setActiveTab("cloture"));
+        openPrescriptionPdfForPrint(pdfPayload);
+        showToast("Ordonnance ouverte en PDF vierge prête à imprimer");
+        setActiveTab("cloture");
       } else if (mode === "pdf") {
-        downloadFilledPrescriptionPdf({
-          patient,
-          medicines: validMeds,
-          date: new Date(),
-          settings,
-        });
+        downloadFilledPrescriptionPdf(pdfPayload);
         showToast("Ordonnance PDF téléchargée");
         setActiveTab("cloture");
       } else {
@@ -673,7 +765,6 @@ export default function ConsultationClient({
       const formEl = document.getElementById("consultation-finish-form") as HTMLFormElement | null;
       const formData = formEl ? new FormData(formEl) : null;
       const nextDate = (formData?.get("nextAppointment") as string | null) || "";
-      const nextTime = ((formData?.get("nextAppointmentTime") as string | null) || "09:30").trim();
 
       const validActs = isFreeConsultation
         ? []
@@ -700,7 +791,7 @@ export default function ConsultationClient({
       const warnings: string[] = [];
       if (nextDate) {
         try {
-          const appointment = await createAppointment(patient.id, nextDate, nextTime, "Consultation de contrôle");
+          const appointment = await createAppointment(patient.id, nextDate, "", "Consultation de contrôle");
           if (!appointment.success) warnings.push(appointment.error || "Le prochain rendez-vous n'a pas été créé.");
         } catch {
           warnings.push("Le prochain rendez-vous n'a pas été créé.");
@@ -823,6 +914,16 @@ export default function ConsultationClient({
               <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-xs font-semibold tabular-nums">
                 Visite #{visitId}
               </span>
+              {autoSaveStatus === "saving" && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-medium">
+                  Enregistrement...
+                </span>
+              )}
+              {autoSaveStatus === "saved" && (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-medium">
+                  Enregistré
+                </span>
+              )}
 
               {hasHistory ? (
                 <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 text-xs font-semibold">
@@ -1386,6 +1487,95 @@ export default function ConsultationClient({
             </div>
           )}
 
+          {/* Sous-onglets : Ordonnance / Certificat Médical / Demande Confrère */}
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200/80">
+            <button
+              type="button"
+              onClick={() => setOrdonnanceSubTab("medicines")}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                ordonnanceSubTab === "medicines"
+                  ? "bg-white text-slate-900 shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px] text-slate-700">medication</span>
+              <span>Ordonnance Médicaments</span>
+              {medicines.filter((m) => m.name.trim().length > 0).length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-slate-900 text-white text-[10px]">
+                  {medicines.filter((m) => m.name.trim().length > 0).length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOrdonnanceSubTab("certificate")}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                ordonnanceSubTab === "certificate"
+                  ? "bg-white text-slate-900 shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px] text-teal-600">verified</span>
+              <span>Certificat Médical</span>
+              {medicalCertificate && (
+                <span className="w-2 h-2 rounded-full bg-teal-500" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setOrdonnanceSubTab("referral")}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                ordonnanceSubTab === "referral"
+                  ? "bg-white text-slate-900 shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[16px] text-sky-600">forward_to_inbox</span>
+              <span>Demande / Lettre Confrère</span>
+              {referralRequest && (
+                <span className="w-2 h-2 rounded-full bg-sky-500" />
+              )}
+            </button>
+          </div>
+
+          {ordonnanceSubTab === "certificate" && (
+            <ConsultationExtraDocs
+              mode="certificate"
+              patient={patient}
+              settings={settings}
+              disease={fieldValues.disease || ""}
+              diagnosis={fieldValues.diagnosis || ""}
+              biologicalTests={biologicalTests}
+              radiologicalTests={radiologicalTests}
+              certificateData={medicalCertificate}
+              onCertificateChange={setMedicalCertificate}
+              referralData={referralRequest}
+              onReferralChange={setReferralRequest}
+              onToast={showToast}
+            />
+          )}
+
+          {ordonnanceSubTab === "referral" && (
+            <ConsultationExtraDocs
+              mode="referral"
+              patient={patient}
+              settings={settings}
+              disease={fieldValues.disease || ""}
+              diagnosis={fieldValues.diagnosis || ""}
+              biologicalTests={biologicalTests}
+              radiologicalTests={radiologicalTests}
+              certificateData={medicalCertificate}
+              onCertificateChange={setMedicalCertificate}
+              referralData={referralRequest}
+              onReferralChange={setReferralRequest}
+              onToast={showToast}
+            />
+          )}
+
+          {ordonnanceSubTab === "medicines" && (
+            <>
           {/* Barre d'outils Ordonnance (Ajout + Impression + PDF) */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80">
             <div className="flex items-center gap-2 flex-wrap">
@@ -1562,6 +1752,8 @@ export default function ConsultationClient({
                 </div>
               ))}
             </div>
+          )}
+            </>
           )}
 
           {/* Pied de navigation Ordonnance */}
@@ -1973,16 +2165,10 @@ export default function ConsultationClient({
               <label className="block text-xs font-bold text-slate-800">
                 Prochain rendez-vous de contrôle <span className="text-slate-400 font-normal">(optionnel)</span>
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
                 <input
                   type="date"
                   name="nextAppointment"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                />
-                <input
-                  type="time"
-                  name="nextAppointmentTime"
-                  defaultValue="10:00"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
                 />
               </div>

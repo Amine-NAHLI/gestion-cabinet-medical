@@ -43,6 +43,12 @@ export default function ClinicalInvestigationsPrescription({
   const [radioSearch, setRadioSearch] = useState("");
   const [bioDropdownOpen, setBioDropdownOpen] = useState(false);
   const [radioDropdownOpen, setRadioDropdownOpen] = useState(false);
+  const [showCustomBioForm, setShowCustomBioForm] = useState(false);
+  const [customBioName, setCustomBioName] = useState("");
+  const [customBioCategory, setCustomBioCategory] = useState("Analyses Générales");
+  const [showCustomRadioForm, setShowCustomRadioForm] = useState(false);
+  const [customRadioName, setCustomRadioName] = useState("");
+  const [customRadioModality, setCustomRadioModality] = useState("Imagerie");
   const bioContainerRef = useRef<HTMLDivElement>(null);
   const radioContainerRef = useRef<HTMLDivElement>(null);
 
@@ -104,7 +110,7 @@ export default function ClinicalInvestigationsPrescription({
         name: trimmed,
         category: category || "Analyses Générales",
       });
-      getClinicClinicalTests("biological").then((data) => setCustomTests(data || []));
+      getClinicClinicalTests().then((data) => setCustomTests(data || []));
     }
   };
 
@@ -145,7 +151,7 @@ export default function ClinicalInvestigationsPrescription({
         name: trimmed,
         category: modality || "Imagerie",
       });
-      getClinicClinicalTests("radiological").then((data) => setCustomTests(data || []));
+      getClinicClinicalTests().then((data) => setCustomTests(data || []));
     }
   };
 
@@ -363,6 +369,67 @@ export default function ClinicalInvestigationsPrescription({
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBioDropdownOpen(false);
+                    setCustomBioName(bioSearch.trim());
+                    setShowCustomBioForm(true);
+                  }}
+                  className="sticky bottom-0 w-full px-3.5 py-2.5 text-left text-xs font-bold text-teal-700 bg-teal-50/95 hover:bg-teal-100 border-t border-teal-200 flex items-center gap-2 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">add_circle</span>
+                  <span>+ Autre (ajouter une nouvelle analyse permanente)</span>
+                </button>
+              </div>
+            )}
+
+            {showCustomBioForm && (
+              <div className="mt-2.5 p-3 rounded-xl border border-teal-200 bg-teal-50/60 space-y-2">
+                <p className="text-[11px] font-bold text-teal-900">
+                  Nouvelle analyse biologique (enregistrée dans votre liste)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={customBioName}
+                    onChange={(e) => setCustomBioName(e.target.value)}
+                    placeholder="Nom de l'analyse (ex: Dosage Vitamine B12)"
+                    className="px-2.5 py-1.5 text-xs bg-white border border-teal-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  />
+                  <input
+                    type="text"
+                    value={customBioCategory}
+                    onChange={(e) => setCustomBioCategory(e.target.value)}
+                    placeholder="Catégorie (ex: Biochimie)"
+                    className="px-2.5 py-1.5 text-xs bg-white border border-teal-200 rounded-lg focus:outline-none focus:border-teal-600"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCustomBioForm(false);
+                      setCustomBioName("");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!customBioName.trim()) return;
+                      await addBioTest(customBioName.trim(), customBioCategory.trim() || "Analyses Générales");
+                      setCustomBioName("");
+                      setShowCustomBioForm(false);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Enregistrer et ajouter
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -540,6 +607,67 @@ export default function ClinicalInvestigationsPrescription({
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRadioDropdownOpen(false);
+                    setCustomRadioName(radioSearch.trim());
+                    setShowCustomRadioForm(true);
+                  }}
+                  className="sticky bottom-0 w-full px-3.5 py-2.5 text-left text-xs font-bold text-sky-700 bg-sky-50/95 hover:bg-sky-100 border-t border-sky-200 flex items-center gap-2 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[16px]">add_circle</span>
+                  <span>+ Autre (ajouter un nouvel examen permanent)</span>
+                </button>
+              </div>
+            )}
+
+            {showCustomRadioForm && (
+              <div className="mt-2.5 p-3 rounded-xl border border-sky-200 bg-sky-50/60 space-y-2">
+                <p className="text-[11px] font-bold text-sky-900">
+                  Nouvel examen radiologique (enregistré dans votre liste)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={customRadioName}
+                    onChange={(e) => setCustomRadioName(e.target.value)}
+                    placeholder="Nom de l'examen (ex: IRM Genou droit)"
+                    className="px-2.5 py-1.5 text-xs bg-white border border-sky-200 rounded-lg focus:outline-none focus:border-sky-600"
+                  />
+                  <input
+                    type="text"
+                    value={customRadioModality}
+                    onChange={(e) => setCustomRadioModality(e.target.value)}
+                    placeholder="Modalité (ex: IRM, Scanner, Échographie)"
+                    className="px-2.5 py-1.5 text-xs bg-white border border-sky-200 rounded-lg focus:outline-none focus:border-sky-600"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCustomRadioForm(false);
+                      setCustomRadioName("");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!customRadioName.trim()) return;
+                      await addRadioTest(customRadioName.trim(), customRadioModality.trim() || "Imagerie");
+                      setCustomRadioName("");
+                      setShowCustomRadioForm(false);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Enregistrer et ajouter
+                  </button>
+                </div>
               </div>
             )}
           </div>

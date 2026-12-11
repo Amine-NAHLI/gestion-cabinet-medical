@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { db } from "@/db";
@@ -10,11 +12,13 @@ import AppointmentsClient, { AppointmentItem } from "./AppointmentsClient";
 export const dynamic = "force-dynamic";
 
 export default async function AppointmentsPage() {
-  const session = await getServerSession(authOptions);
-  const user = session?.user as { role?: string } | undefined;
-  const role = user?.role;
-  const clinicId = await getTenantClinicId();
-  const settings = await getClinicSettings();
+  const actor = await getClinicActor();
+  if (!actor || !await canAccessArea(actor, "canAccessAppointments")) {
+    redirect("/dashboard");
+  }
+  const role = actor.role;
+  const clinicId = actor.clinicId;
+  const settings = await getClinicSettings(clinicId);
 
   // Récupérer les rendez-vous non annulés triés par date pour ce cabinet
   const appointmentsList = await db

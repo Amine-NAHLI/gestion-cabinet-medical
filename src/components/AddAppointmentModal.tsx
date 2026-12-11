@@ -16,14 +16,8 @@ export default function AddAppointmentModal() {
   const [selectedPatient, setSelectedPatient] = useState<any | null>(null);
   const [patientPhoneInput, setPatientPhoneInput] = useState("");
   const [date, setDate] = useState("");
-  const [time, setTime] = useState("09:30");
   const [reason, setReason] = useState("Consultation générale");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const timeSlots = [
-    "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "12:00",
-    "14:30", "15:00", "15:30", "16:00", "16:30", "17:00", "17:30", "18:00", "18:30"
-  ];
 
   async function handleSearch(q: string) {
     setSearchQuery(q);
@@ -51,7 +45,7 @@ export default function AddAppointmentModal() {
       return;
     }
     setIsLoading(true);
-    const res = await createAppointment(selectedPatient.id, date, time, reason, patientPhoneInput || null);
+    const res = await createAppointment(selectedPatient.id, date, "", reason, patientPhoneInput || null);
     setIsLoading(false);
     if (res.success) {
       setIsOpen(false);
@@ -66,7 +60,7 @@ export default function AddAppointmentModal() {
     e.preventDefault();
     setIsLoading(true);
     const formData = new FormData(e.currentTarget);
-    formData.set("time", time);
+    formData.set("time", "");
     formData.set("reason", reason);
     const res = await createNewPatientAndAppointment(formData);
     setIsLoading(false);
@@ -85,7 +79,6 @@ export default function AddAppointmentModal() {
     setSearchQuery("");
     setSearchResults([]);
     setDate("");
-    setTime("09:30");
     setReason("Consultation générale");
     setErrorMsg(null);
   }
@@ -240,29 +233,15 @@ export default function AddAppointmentModal() {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3.5">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Date du RDV *</label>
-                      <input
-                        type="date"
-                        value={date}
-                        onChange={(e) => setDate(e.target.value)}
-                        required
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Créneau Horaire</label>
-                      <select
-                        value={time}
-                        onChange={(e) => setTime(e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
-                      >
-                        {timeSlots.map((slot) => (
-                          <option key={slot} value={slot}>{slot}</option>
-                        ))}
-                      </select>
-                    </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Date du RDV *</label>
+                    <input
+                      type="date"
+                      value={date}
+                      onChange={(e) => setDate(e.target.value)}
+                      required
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
+                    />
                   </div>
 
                   <div>
@@ -344,28 +323,14 @@ export default function AddAppointmentModal() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Date du RDV *</label>
-                      <input
-                        type="date"
-                        name="date"
-                        required
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Créneau Horaire</label>
-                      <select
-                        value={time}
-                        onChange={(e) => setTime(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
-                      >
-                        {timeSlots.map((slot) => (
-                          <option key={slot} value={slot}>{slot}</option>
-                        ))}
-                      </select>
-                    </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Date du RDV *</label>
+                    <input
+                      type="date"
+                      name="date"
+                      required
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
+                    />
                   </div>
 
                   <div>

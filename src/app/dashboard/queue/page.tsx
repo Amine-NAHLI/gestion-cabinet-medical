@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+import { canAccessArea, getClinicActor } from "@/lib/clinicActor";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/authOptions";
 import { db } from "@/db";
@@ -18,11 +20,13 @@ import { MotionDiv } from "@/components/MotionWrapper";
 export const dynamic = "force-dynamic";
 
 export default async function QueuePage() {
-  const session = await getServerSession(authOptions);
-  const user = session?.user as { role?: string } | undefined;
-  const role = user?.role;
-  const clinicId = await getTenantClinicId();
-  const settings = await getClinicSettings();
+  const actor = await getClinicActor();
+  if (!actor || !await canAccessArea(actor, "canAccessQueue")) {
+    redirect("/dashboard");
+  }
+  const role = actor.role;
+  const clinicId = actor.clinicId;
+  const settings = await getClinicSettings(clinicId);
 
   // Récupérer les visites d'aujourd'hui uniquement pour ce cabinet
   const todayStart = new Date();
