@@ -20,7 +20,17 @@ function createDb(): ReturnType<typeof drizzleNeon> {
   if (process.env.NODE_ENV !== 'production') {
     globalForDb.pgPool = pool;
   }
-  return drizzlePg(pool) as unknown as ReturnType<typeof drizzleNeon>;
+  const pgDb = drizzlePg(pool);
+  (pgDb as unknown as { batch: (queries: readonly Promise<unknown>[]) => Promise<unknown[]> }).batch = async (
+    queries
+  ) => {
+    const results: unknown[] = [];
+    for (const q of queries) {
+      results.push(await q);
+    }
+    return results;
+  };
+  return pgDb as unknown as ReturnType<typeof drizzleNeon>;
 }
 
 export const db = createDb();
